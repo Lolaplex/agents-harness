@@ -114,9 +114,10 @@ class TestClassifyTurn(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.assertEqual(classify_turn(prompt), "agent")
 
-    def test_attachments_and_recent_tool_history_are_not_fast_in_auto(self):
+    def test_attachments_and_recent_tool_history_shape_auto_fast_tier(self):
         self.assertEqual(classify_turn("hi", has_attachments=True), "agent")
-        self.assertEqual(classify_turn("hi", history_has_tools=True), "agent")
+        self.assertEqual(classify_turn("hi", history_has_tools=True), "fast")
+        self.assertEqual(classify_turn("what is recursion?", history_has_tools=True), "agent")
 
     def test_explicit_modes_win(self):
         self.assertEqual(classify_turn("read README.md", mode="fast"), "fast")

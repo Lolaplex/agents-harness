@@ -128,6 +128,16 @@ def _conversational(text: str) -> bool:
     return _clean_words(text) in _CONVERSATIONAL_PHRASES
 
 
+def is_pure_conversational(prompt: str) -> bool:
+    """Whether the prompt is exactly a short conversational turn."""
+    text = _normalized(prompt)
+    if not text or len(text) > _FAST_MAX_CHARS or _line_count(prompt) > 2:
+        return False
+    if _has_workspace_or_code_reference(prompt) or _has_action_intent(text):
+        return False
+    return _conversational(text)
+
+
 _CONCEPTUAL_START = re.compile(
     r"^(?:explain|define|describe|meaning of|was ist|was bedeutet|erklaere|erkläre|definiere)\b",
     re.IGNORECASE,
@@ -199,19 +209,23 @@ def classify_turn(
 ) -> TurnTier:
     """Classify one user turn into ``fast``, ``agent``, or ``deep``.
 
-    ``fast`` is intentionally conservative. It is only chosen for a short,
-    self-contained conversational turn with no attachment, no recent tool
-    context, no path/code/URL reference, and no action-intent vocabulary.
-    Everything uncertain falls through to ``agent``; explicit multi-step or
-    architecture-shaped work becomes ``deep``.
+    ``fast`` is intentionally conservative. It is chosen for a short,
+    self-contained conversational turn with no attachment, no path/code/URL
+    reference, and no action-intent vocabulary. Recent tool context blocks
+    ambiguous fast candidates, but exact smalltalk stays fast because it needs
+    no tool reconstruction. Everything uncertain falls through to ``agent``;
+    explicit multi-step or architecture-shaped work becomes ``deep``.
     """
     token = (mode or "auto").strip().lower()
     if token in ("fast", "agent", "deep"):
         return token  # type: ignore[return-value]
     if token != "auto":
         return "agent"
-    if not has_attachments and not history_has_tools and _fast_candidate(prompt):
-        return "fast"
+    if not has_attachments:
+        if is_pure_conversational(prompt):
+            return "fast"
+        if not history_has_tools and _fast_candidate(prompt):
+            return "fast"
     if _deep_candidate(prompt):
         return "deep"
     return "agent"
