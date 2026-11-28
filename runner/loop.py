@@ -40,7 +40,7 @@ from .skills import skills_prompt_block
 from .memory_rules import memory_rules_prompt_block
 from .pinned import pinned_verbs_prompt_block
 from .recall import recall_message, recall_prompt_line
-from .router import classify_turn
+from .router import classify_turn, is_pure_conversational
 
 
 def _assemble(
@@ -1227,13 +1227,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     attachments = [str(item) for item in (args.attach or []) if str(item).strip()]
     session_events: list[Any] | None = None
+    pure_conversational = not attachments and is_pure_conversational(user_text)
     turn_tier = classify_turn(
         user_text,
         mode=args.turn_mode,
         has_attachments=bool(attachments),
         history_has_tools=False,
     )
-    if args.turn_mode == "auto" and turn_tier == "fast":
+    if args.turn_mode == "auto" and turn_tier == "fast" and not pure_conversational:
         session_events = _session_events(session)
         history_has_tools = _history_has_tools(
             session,
