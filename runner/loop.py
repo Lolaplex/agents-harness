@@ -9,6 +9,7 @@ under schedules/ and are --call'd when needed. plexd is out of this path.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import re
@@ -42,17 +43,35 @@ from .recall import recall_message, recall_prompt_line
 from .router import classify_turn
 
 
-def _assemble(session: str, limit: int) -> list[dict[str, Any]]:
+def _assemble(
+    session: str,
+    limit: int,
+    *,
+    include_prev_session: bool | None = None,
+    session_events: list[Any] | None = None,
+) -> list[dict[str, Any]]:
     try:
         from agents_traces.assemble import assemble_messages
     except ImportError:
         return []
-    msgs = assemble_messages(session, limit=limit)
+    kwargs: dict[str, Any] = {"limit": limit}
+    if include_prev_session is not None:
+        try:
+            params = inspect.signature(assemble_messages).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "include_prev_session" in params:
+            kwargs["include_prev_session"] = include_prev_session
+    msgs = assemble_messages(session, **kwargs)
     if os.environ.get("AGENTS_HISTORY_TOOLS", "1").strip().lower() not in ("0", "false", "no", "off"):
         try:
-            from agents_traces.store import TraceStore
+            events = session_events
+            if events is None:
+                from agents_traces.store import TraceStore
+
+                events = TraceStore().get_events_for_session(session)
             tool_evts = [
-                e for e in TraceStore().get_events_for_session(session)
+                e for e in events
                 if e.type == "tool_call" and e.result
             ]
             block = tool_history_block(tool_evts, session_id=session)
@@ -653,6 +672,7 @@ def build_payload(
     workspace=None,
     channel: str = "",
     turn_tier: str = "agent",
+    session_events: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
     """system (cached) → history → clock → new user turn.
 
@@ -666,6 +686,11 @@ def build_payload(
         turn_tier=turn_tier,
     )
     user_content = render_user_content(user_message, attachments, vision=vision)
+    assemble_kwargs: dict[str, Any] = {}
+    if turn_tier == "fast":
+        assemble_kwargs["include_prev_session"] = False
+    if session_events is not None:
+        assemble_kwargs["session_events"] = session_events
     try:
         from agents_traces.prompt import PromptParts, clock_message, system_messages
     except ImportError:
@@ -684,7 +709,7 @@ def build_payload(
                 ),
             }
         )
-        messages.extend(_assemble(session, limit=limit))
+        messages.extend(_assemble(session, limit=limit, **assemble_kwargs))
         if include_clock:
             from datetime import datetime, timezone as utc_tz
             from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -728,7 +753,7 @@ def build_payload(
     )
     messages: list[dict[str, Any]] = list(
         system_messages(parts, template=_prompt_template(workspace)))
-    messages.extend(_assemble(session, limit=limit))
+    messages.extend(_assemble(session, limit=limit, **assemble_kwargs))
     if include_clock:
         messages.append(clock_message(timezone_name=timezone_name))
     notes = recall_message(user_message, workspace=workspace, project=project)
@@ -901,16 +926,28 @@ def _resolve_identity(args: argparse.Namespace):
     return resolve_identity_store(IdentityStore(), args)
 
 
-def _history_has_tools(session: str, *, limit: int = 24) -> bool:
-    """Whether the recent reconstructed session tail already contains tool work."""
+def _session_events(session: str) -> list[Any]:
     if not session:
-        return False
+        return []
     try:
         from agents_traces.store import TraceStore
 
-        events = TraceStore().get_events_for_session(session)
+        return list(TraceStore().get_events_for_session(session))
     except Exception:
+        return []
+
+
+def _history_has_tools(
+    session: str,
+    *,
+    limit: int = 24,
+    events: list[Any] | None = None,
+) -> bool:
+    """Whether the recent reconstructed session tail already contains tool work."""
+    if not session:
         return False
+    if events is None:
+        events = _session_events(session)
     tail = events[-max(12, int(limit or 24) * 2) :]
     return any(getattr(event, "type", "") == "tool_call" for event in tail)
 
@@ -1189,13 +1226,27 @@ def _main_impl(argv: list[str] | None = None) -> int:
         user_text = ""
 
     attachments = [str(item) for item in (args.attach or []) if str(item).strip()]
-    history_has_tools = _history_has_tools(session, limit=args.limit)
+    session_events: list[Any] | None = None
     turn_tier = classify_turn(
         user_text,
         mode=args.turn_mode,
         has_attachments=bool(attachments),
-        history_has_tools=history_has_tools,
+        history_has_tools=False,
     )
+    if args.turn_mode == "auto" and turn_tier == "fast":
+        session_events = _session_events(session)
+        history_has_tools = _history_has_tools(
+            session,
+            limit=args.limit,
+            events=session_events,
+        )
+        if history_has_tools:
+            turn_tier = classify_turn(
+                user_text,
+                mode=args.turn_mode,
+                has_attachments=bool(attachments),
+                history_has_tools=True,
+            )
     emit_sideband("tier", tier=turn_tier, mode=args.turn_mode)
     provider_name = args.provider
     if not provider_name:
@@ -1245,6 +1296,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         workspace=ws,
         channel=args.channel,
         turn_tier=turn_tier,
+        session_events=session_events,
     )
     if args.assemble_only or not args.complete:
         print(

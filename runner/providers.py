@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -418,6 +419,143 @@ def _iter_sse_lines(resp: Any, idle_sec: float):
         yield line
 
 
+_REASONING_MANDATORY: set[tuple[str, str]] = set()
+_REASONING_ERROR_MARKERS = (
+    "mandatory",
+    "cannot be disabled",
+    "not supported",
+    "unsupported",
+    "invalid",
+)
+
+
+def _canonical_base_url(url: str) -> str:
+    base = str(url or "").rstrip("/")
+    suffix = "/chat/completions"
+    if base.endswith(suffix):
+        base = base[: -len(suffix)]
+    return base
+
+
+def _model_caps_path() -> Path | None:
+    try:
+        from agents_workspace import Host
+
+        return Host.from_env().cache / "model_caps.json"
+    except Exception:
+        return None
+
+
+def _read_model_caps(path: Path) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, []
+    rows: list[tuple[str, str]] = []
+    entries = raw.get("reasoning_mandatory")
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            base = _canonical_base_url(str(entry.get("base_url") or ""))
+            model = str(entry.get("model") or "").strip()
+            if base and model:
+                rows.append((base, model))
+    return raw, rows
+
+
+def _load_reasoning_mandatory_caps() -> None:
+    path = _model_caps_path()
+    if path is None:
+        return
+    _, rows = _read_model_caps(path)
+    _REASONING_MANDATORY.update(rows)
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    tmp_name = ""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except Exception:
+                pass
+
+
+def _remember_reasoning_mandatory(base_url: str, model: str) -> None:
+    key = (_canonical_base_url(base_url), str(model or "").strip())
+    if not key[0] or not key[1]:
+        return
+    _REASONING_MANDATORY.add(key)
+    path = _model_caps_path()
+    if path is None:
+        return
+    try:
+        raw, rows = _read_model_caps(path)
+        merged = sorted(set(rows) | {key})
+        data = dict(raw) if isinstance(raw, dict) else {}
+        data["version"] = 1
+        data["reasoning_mandatory"] = [
+            {"base_url": base, "model": model_name} for base, model_name in merged
+        ]
+        _write_json_atomic(path, data)
+    except Exception:
+        pass
+
+
+def _reasoning_mandatory_known(base_url: str, model: str) -> bool:
+    key = (_canonical_base_url(base_url), str(model or "").strip())
+    if key in _REASONING_MANDATORY:
+        return True
+    try:
+        _load_reasoning_mandatory_caps()
+    except Exception:
+        pass
+    return key in _REASONING_MANDATORY
+
+
+def _disabling_reasoning_dict(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    if value.get("enabled") is False:
+        return True
+    return str(value.get("effort") or "").strip().lower() == "none"
+
+
+def _reasoning_disable_present(body: dict[str, Any]) -> bool:
+    if _disabling_reasoning_dict(body.get("reasoning")):
+        return True
+    return str(body.get("reasoning_effort") or "").strip().lower() == "none"
+
+
+def _strip_reasoning_disable(body: dict[str, Any]) -> dict[str, Any]:
+    clean = dict(body)
+    if _disabling_reasoning_dict(clean.get("reasoning")):
+        clean.pop("reasoning", None)
+    if str(clean.get("reasoning_effort") or "").strip().lower() == "none":
+        clean.pop("reasoning_effort", None)
+    return clean
+
+
+def _reasoning_capability_error(text: str) -> bool:
+    lowered = str(text or "").lower()
+    return "reasoning" in lowered and any(
+        marker in lowered for marker in _REASONING_ERROR_MARKERS
+    )
+
+
 class OpenAICompatProvider:
     kind = "openai_compat"
 
@@ -500,20 +638,22 @@ class OpenAICompatProvider:
             extra.pop("thinking", None)
         if extra:
             body.update(extra)
-        payload = json.dumps(body).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-        http_req = urllib.request.Request(
-            url, data=payload, headers=headers, method="POST"
-        )
+        if _reasoning_mandatory_known(url, model) and _reasoning_disable_present(body):
+            body = _strip_reasoning_disable(body)
+
         first_byte = float(
             self.manifest.get("first_byte_sec") or self.manifest.get("timeout_sec") or 90
         )
         idle = float(self.manifest.get("idle_sec") or 20)
-        if req.on_status:
-            req.on_status("thinking...")
-        try:
+
+        def send(payload_body: dict[str, Any]) -> CompletionResult:
+            payload = json.dumps(payload_body).encode("utf-8")
+            headers = {"Content-Type": "application/json"}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            http_req = urllib.request.Request(
+                url, data=payload, headers=headers, method="POST"
+            )
             with _open_with_retry(
                 http_req, first_byte, self._retries(), req.on_status
             ) as resp:
@@ -531,28 +671,52 @@ class OpenAICompatProvider:
                         usage=normalize_usage(meta.get("usage"), model=model),
                     )
                 data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            err = e.read().decode("utf-8", errors="replace")[:400]
-            raise RuntimeError(f"chat completions HTTP {e.code}: {err}") from e
-        except (TimeoutError, urllib.error.URLError) as e:
-            reason = getattr(e, "reason", e)
-            if not isinstance(reason, TimeoutError) and "timed out" not in str(e).lower():
-                raise
-            raise RuntimeError(
-                f"LLM idle/first-byte timeout ({idle}s idle, {first_byte}s first byte); "
-                "generation is not wall-clock capped"
-            ) from e
-        choice = (data.get("choices") or [{}])[0]
-        msg = choice.get("message") or {}
-        reasoning = msg.get("reasoning") or msg.get("reasoning_content")
-        if isinstance(reasoning, str) and reasoning and req.on_thought:
-            req.on_thought(reasoning)
-        return CompletionResult(
-            text=str(msg.get("content") or "").strip(),
-            tool_calls=msg.get("tool_calls") or None,
-            raw=data,
-            usage=normalize_usage(data.get("usage"), model=model),
-        )
+            choice = (data.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            reasoning = msg.get("reasoning") or msg.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning and req.on_thought:
+                req.on_thought(reasoning)
+            return CompletionResult(
+                text=str(msg.get("content") or "").strip(),
+                tool_calls=msg.get("tool_calls") or None,
+                raw=data,
+                usage=normalize_usage(data.get("usage"), model=model),
+            )
+
+        if req.on_status:
+            req.on_status("thinking...")
+        retried_without_reasoning_disable = False
+        attempt_body = body
+        while True:
+            try:
+                return send(attempt_body)
+            except urllib.error.HTTPError as e:
+                err = e.read().decode("utf-8", errors="replace")[:1000]
+                if (
+                    not retried_without_reasoning_disable
+                    and e.code == 400
+                    and _reasoning_disable_present(attempt_body)
+                    and _reasoning_capability_error(err)
+                ):
+                    next_body = _strip_reasoning_disable(attempt_body)
+                    if next_body != attempt_body:
+                        retried_without_reasoning_disable = True
+                        _remember_reasoning_mandatory(url, model)
+                        if req.on_status:
+                            req.on_status(
+                                "reasoning mandatory; retrying without reasoning override"
+                            )
+                        attempt_body = next_body
+                        continue
+                raise RuntimeError(f"chat completions HTTP {e.code}: {err}") from e
+            except (TimeoutError, urllib.error.URLError) as e:
+                reason = getattr(e, "reason", e)
+                if not isinstance(reason, TimeoutError) and "timed out" not in str(e).lower():
+                    raise
+                raise RuntimeError(
+                    f"LLM idle/first-byte timeout ({idle}s idle, {first_byte}s first byte); "
+                    "generation is not wall-clock capped"
+                ) from e
 
 
 class AcpProvider:

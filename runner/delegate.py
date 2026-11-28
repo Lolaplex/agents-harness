@@ -522,6 +522,7 @@ def result(dlg_id: str, *, timeout_sec: float = 600, tail: int = 200) -> dict[st
     while time.monotonic() < deadline:
         state = _state(ddir)
         if state["state"] == "exited":
+            _recompute_ledger()
             state["stdout"] = _tail(ddir / "out.log", tail)
             state["stderr"] = _tail(ddir / "err.log", tail)
             return state
