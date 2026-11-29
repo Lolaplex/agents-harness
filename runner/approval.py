@@ -10,7 +10,9 @@ When the command is set, ``AGENTS_APPROVAL_MODE`` selects the gate:
 
 The command gets one JSON object on stdin and exits 0 (approved), 1 (denied),
 or 2 (timeout / unavailable, treated as denied). ``{user}`` in the command is
-replaced with the turn's channel user before the process starts.
+replaced with the turn's channel user before the process starts. ``{chat_target}``
+is replaced with the host-selected delivery target from ``AGENTS_CHAT_TARGET``;
+unlike ``user``, that target is the room/conversation a prompt must return to.
 
 Per-action rules (``runner.approval_policy``) sit on top of these tiers.
 ``deny`` blocks the call. ``ask`` adds a prompt when a command is set, including
@@ -467,9 +469,13 @@ def summarize(tool: str, args: Any) -> str:
     return line[:240]
 
 
-def _command_argv(user: str) -> list[str]:
+def _command_argv(user: str, chat_target: str = "") -> list[str]:
     parts = shlex.split(approval_command(), posix=True)
-    return [part.replace("{user}", user) for part in parts]
+    target = chat_target or os.environ.get("AGENTS_CHAT_TARGET", "")
+    return [
+        part.replace("{user}", user).replace("{chat_target}", target)
+        for part in parts
+    ]
 
 
 def _timeout_sec(argv: list[str]) -> float:
@@ -541,7 +547,13 @@ def request_approval(
         payload["actions"] = list(actions)
     if isinstance(preview, dict) and preview:
         payload["preview"] = preview
-    argv = _command_argv(user or "")
+    chat_target = os.environ.get("AGENTS_CHAT_TARGET", "")
+    conversation = os.environ.get("AGENTS_CONVERSATION", "")
+    if chat_target:
+        payload["chat_target"] = chat_target
+    if conversation:
+        payload["conversation"] = conversation
+    argv = _command_argv(user or "", chat_target)
     if not argv:
         return False, _denied(req_id, tool, "approval command is empty"), {}
     try:
