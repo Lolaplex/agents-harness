@@ -9,6 +9,7 @@ under schedules/ and are --call'd when needed. plexd is out of this path.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import inspect
 import json
 import os
@@ -49,6 +50,7 @@ def _assemble(
     *,
     include_prev_session: bool | None = None,
     session_events: list[Any] | None = None,
+    room_mode: bool | None = None,
 ) -> list[dict[str, Any]]:
     try:
         from agents_traces.assemble import assemble_messages
@@ -62,6 +64,13 @@ def _assemble(
             params = {}
         if "include_prev_session" in params:
             kwargs["include_prev_session"] = include_prev_session
+    if room_mode is not None:
+        try:
+            params = inspect.signature(assemble_messages).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "room_mode" in params:
+            kwargs["room_mode"] = room_mode
     msgs = assemble_messages(session, **kwargs)
     if os.environ.get("AGENTS_HISTORY_TOOLS", "1").strip().lower() not in ("0", "false", "no", "off"):
         try:
@@ -90,10 +99,39 @@ def _record(
     user: str,
     user_id: str = "",
     project: str = "",
+    *,
+    actor: dict[str, Any] | None = None,
+    conversation: str = "",
+    platform_message_id: str = "",
+    delivery_kind: str = "",
+    room_mode: bool = False,
 ) -> None:
     try:
         from agents_traces.assemble import record_message
     except ImportError:
+        return
+    try:
+        from agents_traces.chat_events import record_chat_message
+    except ImportError:
+        record_chat_message = None  # type: ignore[assignment]
+    if record_chat_message is not None and (actor or conversation or platform_message_id or delivery_kind or room_mode):
+        record_chat_message(
+            session,
+            role,
+            content,
+            actor=actor or {},
+            conversation=conversation or None,
+            platform=channel,
+            platform_message_id=platform_message_id,
+            delivery_kind=delivery_kind,
+            room_mode=room_mode,
+            channel=channel,
+            user=user,
+            user_id=user_id,
+            project=project,
+            producer="runner.loop",
+            sync_scope=os.environ.get("AGENTS_TRACE_SYNC_SCOPE", "none"),
+        )
         return
     record_message(
         session,
@@ -106,12 +144,206 @@ def _record(
     )
 
 
+def _parse_actor_json(raw: str) -> dict[str, Any]:
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("--actor-json must decode to an object")
+    return {str(k): (str(v) if v is not None else "") for k, v in data.items()}
+
+
+def _room_mode(args: argparse.Namespace) -> bool:
+    if bool(getattr(args, "room_mode", False)):
+        return True
+    return os.environ.get("AGENTS_ROOM_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _turn_actor(args: argparse.Namespace, resolved: Any, *, role: str) -> dict[str, str]:
+    base = getattr(args, "actor", None) if isinstance(getattr(args, "actor", None), dict) else {}
+    actor = {str(k): str(v) for k, v in base.items() if str(v).strip()}
+    if role == "assistant":
+        return {
+            "kind": "agent",
+            "provider": "klanker",
+            "subject": str(getattr(args, "persona", "") or os.environ.get("AGENTS_PERSONA", "") or "default"),
+        }
+    actor.setdefault("kind", "user")
+    if getattr(args, "channel", ""):
+        actor.setdefault("provider", str(args.channel).strip().lower())
+    if getattr(args, "user", ""):
+        actor.setdefault("subject", str(args.user))
+    canonical = str(getattr(getattr(resolved, "user", None), "id", "") or "")
+    if canonical:
+        actor.setdefault("user_id", canonical)
+    return actor
+
+
+def _speaker_label(actor: dict[str, Any] | None) -> str:
+    a = actor if isinstance(actor, dict) else {}
+    label = (
+        str(a.get("display_name") or "")
+        or str(a.get("server_nick") or "")
+        or str(a.get("username") or "")
+    )
+    label = re.sub(r"[\x00-\x1f\x7f]+", " ", label)
+    label = label.replace("<", "").replace(">", "")
+    label = " ".join(label.split())[:40].strip().strip(":")
+    if not label:
+        key = str(a.get("user_id") or a.get("did") or a.get("subject") or "unknown")
+        label = "member-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:4]
+    lowered = label.lower()
+    if lowered in {"system", "assistant", "tool", "user", "klanker"} or any(
+        lowered.startswith(name + " ") or lowered.startswith(name + "-")
+        for name in ("system", "assistant", "tool", "user", "klanker")
+    ):
+        label += "-member"
+    return label
+
+
 LOOP_TRAILER_MARKER = "---agents-loop-trailer---"
 FAST_TIER_NOTE = (
     "Tools are available via list_catalog/call_job if genuinely needed; for simple "
     "conversation or greetings, reply directly in 1-2 sentences without calling tools.\n"
     "If a task truly requires action, call list_catalog first, then load_schema, then call_job."
 )
+EXPRESSIVE_REACTION_NOTE = (
+    "In chat rooms you may acknowledge with a platform reaction instead of text. "
+    "To do so, include one machine-readable block "
+    "<agents-reactions>[{\"emoji\":\"👍\"}]</agents-reactions> in the reply. "
+    "Use unicode emoji or a platform shortcode. If the reaction is the whole response, emit no other text."
+)
+_REACTIONS_BLOCK_RE = re.compile(
+    r"<agents-reactions>\s*(\[.*?\])\s*</agents-reactions>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _extract_reaction_directives(text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Strip expressive reaction directives and return clean text + directives."""
+    source = text or ""
+    reactions: list[dict[str, Any]] = []
+    spans: list[tuple[int, int]] = []
+    for match in _REACTIONS_BLOCK_RE.finditer(source):
+        try:
+            raw = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(raw, list):
+            continue
+        valid = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            emoji = str(item.get("emoji") or "").strip()
+            if not emoji:
+                continue
+            valid.append({
+                "emoji": emoji,
+                "target": str(item.get("target") or "trigger").strip() or "trigger",
+            })
+        if valid:
+            reactions.extend(valid)
+            spans.append(match.span())
+    if not spans:
+        return source.strip(), []
+    pieces: list[str] = []
+    pos = 0
+    for first, last in spans:
+        pieces.append(source[pos:first])
+        pos = last
+    pieces.append(source[pos:])
+    return "".join(pieces).strip(), reactions
+
+
+def _read_steering_items(offset: int) -> tuple[list[dict[str, Any]], int]:
+    """Read complete JSONL steering rows appended after ``offset``."""
+    path = os.environ.get("AGENTS_STEER_FILE", "").strip()
+    if not path or not os.path.exists(path):
+        return [], offset
+    try:
+        size = os.path.getsize(path)
+        if offset > size:
+            offset = 0
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read()
+    except OSError:
+        return [], offset
+    complete_len = data.rfind(b"\n") + 1
+    if complete_len <= 0:
+        return [], offset
+    chunk = data[:complete_len]
+    items: list[dict[str, Any]] = []
+    for raw in chunk.splitlines():
+        if not raw.strip():
+            continue
+        try:
+            item = json.loads(raw.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or item.get("type") or "steering").strip().lower()
+        if kind != "steering":
+            continue
+        text = str(item.get("text") or item.get("content") or "").strip()
+        if not text:
+            continue
+        item["text"] = text
+        items.append(item)
+    return items, offset + complete_len
+
+
+def _drain_steering(
+    session: str,
+    args: argparse.Namespace,
+    resolved: Any,
+    *,
+    project: str,
+    room_mode: bool,
+    offset: int,
+) -> tuple[list[dict[str, str]], int]:
+    items, new_offset = _read_steering_items(offset)
+    out: list[dict[str, str]] = []
+    for item in items:
+        base = _turn_actor(args, resolved, role="user")
+        supplied = item.get("actor") if isinstance(item.get("actor"), dict) else {}
+        clean_supplied = {str(k): str(v) for k, v in supplied.items() if str(v).strip()}
+        actor = {**base, **clean_supplied}
+        supplied_subject = str(clean_supplied.get("subject") or "")
+        if supplied_subject and supplied_subject != str(base.get("subject") or "") and "user_id" not in clean_supplied:
+            # A different human steering the turn must not inherit the original
+            # speaker's canonical user id merely because both rows share a process.
+            actor.pop("user_id", None)
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        label = _speaker_label(actor)
+        base_user_id = str(base.get("user_id") or getattr(resolved.user, "id", "") or "")
+        record_user_id = str(actor.get("user_id") or "")
+        if not record_user_id and (not supplied_subject or supplied_subject == str(base.get("subject") or "")):
+            record_user_id = base_user_id
+        _record(
+            session,
+            "user",
+            text,
+            args.channel,
+            str(actor.get("subject") or args.user),
+            record_user_id,
+            project=project,
+            actor=actor,
+            conversation=args.conversation,
+            delivery_kind="steering",
+            room_mode=room_mode,
+        )
+        if room_mode:
+            content = f"[Steering from {label}] {text}"
+        else:
+            content = f"[Steering] {text}"
+        out.append({"role": "user", "content": content})
+    return out, new_offset
 
 
 def _interrupted() -> bool:
@@ -132,6 +364,9 @@ def _emit_trailer(
     response_flags: list[str] | None = None,
     clarify: dict[str, Any] | None = None,
     interrupted: bool = False,
+    reactions: list[dict[str, Any]] | None = None,
+    conversation: str = "",
+    chat_target: str = "",
 ) -> None:
     # Stream delivery used to return here, so /v1/stream never received session.
     _ = mode
@@ -146,6 +381,12 @@ def _emit_trailer(
         data["response_flags"] = list(response_flags)
     if clarify:
         data["clarify"] = clarify
+    if reactions:
+        data["reactions"] = list(reactions)
+    if conversation:
+        data["conversation"] = conversation
+    if chat_target:
+        data["chat_target"] = chat_target
     trailer = json.dumps(data, ensure_ascii=False)
     print(f"{LOOP_TRAILER_MARKER}\n{trailer}", file=sys.stdout, flush=True)
 
@@ -260,6 +501,7 @@ def _augment_system(
     workspace=None,
     channel: str = "",
     turn_tier: str = "agent",
+    allow_reactions: bool = False,
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
     chunks.append(FENCE_SYSTEM_NOTE)
@@ -267,6 +509,8 @@ def _augment_system(
     chunks.append(SEARCH_NOTE)
     chunks.append(PRE_PR_NOTE)
     chunks.append(GROUNDING_NOTE)
+    if allow_reactions:
+        chunks.append(EXPRESSIVE_REACTION_NOTE)
     rules = memory_rules_prompt_block(project, workspace=workspace)
     if rules:
         chunks.append(rules)
@@ -673,6 +917,9 @@ def build_payload(
     channel: str = "",
     turn_tier: str = "agent",
     session_events: list[Any] | None = None,
+    room_mode: bool = False,
+    speaker_label: str = "",
+    allow_reactions: bool = False,
 ) -> list[dict[str, Any]]:
     """system (cached) → history → clock → new user turn.
 
@@ -684,9 +931,21 @@ def build_payload(
         workspace=workspace,
         channel=channel,
         turn_tier=turn_tier,
+        allow_reactions=allow_reactions,
     )
     user_content = render_user_content(user_message, attachments, vision=vision)
+    if room_mode and speaker_label and user_content:
+        if isinstance(user_content, str):
+            user_content = f"{speaker_label}: {user_content}"
+        elif isinstance(user_content, list):
+            user_content = [dict(part) if isinstance(part, dict) else part for part in user_content]
+            for part in user_content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    part["text"] = f"{speaker_label}: {part.get('text') or ''}"
+                    break
     assemble_kwargs: dict[str, Any] = {}
+    if room_mode:
+        assemble_kwargs["room_mode"] = True
     if turn_tier == "fast":
         assemble_kwargs["include_prev_session"] = False
     if session_events is not None:
@@ -725,7 +984,7 @@ def build_payload(
             messages.append(
                 {"role": "system", "content": f"<clock>{weekday} {stamp}</clock>"}
             )
-        notes = recall_message(user_message, workspace=workspace, project=project)
+        notes = recall_message(user_message, workspace=workspace, project=project, room_mode=room_mode)
         if notes:
             messages.append({"role": "system", "content": notes})
         if user_content:
@@ -756,7 +1015,7 @@ def build_payload(
     messages.extend(_assemble(session, limit=limit, **assemble_kwargs))
     if include_clock:
         messages.append(clock_message(timezone_name=timezone_name))
-    notes = recall_message(user_message, workspace=workspace, project=project)
+    notes = recall_message(user_message, workspace=workspace, project=project, room_mode=room_mode)
     if notes:
         messages.append({"role": "system", "content": notes})
     if user_content:
@@ -868,15 +1127,24 @@ def resolve_identity_store(ident: Any, args: argparse.Namespace) -> Any:
             user=getattr(args, "user", "") or "",
             user_id=getattr(args, "user_id", "") or "",
         )
-    resolved = ident.resolve(
-        channel=args.channel,
-        user=args.user,
-        user_id=args.user_id,
-        session=args.session or "",
-        new_session=args.new_session,
-        project=args.project,
-        legacy_exists=_session_has_events(),
-    )
+    resolve_kwargs: dict[str, Any] = {
+        "channel": args.channel,
+        "user": args.user,
+        "user_id": args.user_id,
+        "session": args.session or "",
+        "new_session": args.new_session,
+        "project": args.project,
+        "legacy_exists": _session_has_events(),
+    }
+    conversation = str(getattr(args, "conversation", "") or "")
+    if conversation:
+        try:
+            params = inspect.signature(ident.resolve).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "conversation" in params:
+            resolve_kwargs["conversation"] = conversation
+    resolved = ident.resolve(**resolve_kwargs)
     if detached:
         try:
             _restore_chat_session(
@@ -1009,6 +1277,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
     parser.add_argument("--channel", default="local", help="Alias scheme (telegram, http, cli, …)")
     parser.add_argument("--user", default="", help="Channel handle (chat id, login, …)")
     parser.add_argument("--user-id", default="", dest="user_id", help="Canonical person id (binds this alias)")
+    parser.add_argument("--conversation", default="", help="Canonical room key platform:space:channel[:thread]")
+    parser.add_argument("--chat-target", default="", dest="chat_target", help="Host-selected delivery target for this turn")
+    parser.add_argument("--actor-json", default="", dest="actor_json", help="JSON object with sender kind/provider/subject/username/display_name/server_nick")
+    parser.add_argument("--platform-message-id", default="", dest="platform_message_id", help="Inbound platform message id that triggered this turn")
+    parser.add_argument("--room-mode", action="store_true", dest="room_mode", help="Multi-user room privacy/attribution mode (also AGENTS_ROOM_MODE=1)")
     parser.add_argument("--new-session", action="store_true", help="Start a new thread for this user")
     parser.add_argument("--project", default="", help="Current project for runtime_context")
     parser.add_argument(
@@ -1082,6 +1355,15 @@ def _main_impl(argv: list[str] | None = None) -> int:
     args.turn_mode = str(getattr(args, "turn_mode", "auto") or "auto").strip().lower()
     if args.turn_mode not in ("auto", "fast", "agent", "deep"):
         parser.error("--turn-mode must be one of: auto, fast, agent, deep")
+    try:
+        args.actor = _parse_actor_json(args.actor_json)
+    except (json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: invalid --actor-json: {exc}", file=sys.stderr)
+        return 2
+    if args.chat_target:
+        os.environ["AGENTS_CHAT_TARGET"] = args.chat_target
+    if args.conversation:
+        os.environ["AGENTS_CONVERSATION"] = args.conversation
 
     if args.complete:
         emit_sideband("status", stage="context", text="loading context...")
@@ -1177,12 +1459,20 @@ def _main_impl(argv: list[str] | None = None) -> int:
     # this is the session spawned tools attribute host binding to.
     os.environ.setdefault("AGENTS_PARENT_SESSION", session)
     user_text = args.message or ""
+    room_mode = _room_mode(args)
     profile = load_user_profile(ws)
     project = (args.project or "").strip()
     # agents-traces 0.1.2 dropped ``UserRecord.timezone``; the profile is the
     # remaining source. ``getattr`` keeps older agents-traces installs working.
     identity_tz = getattr(resolved.user, "timezone", "") or ""
     timezone_name = (identity_tz or profile.get("timezone") or "").strip()
+    actor = _turn_actor(args, resolved, role="user")
+    speaker_label = _speaker_label(actor) if room_mode else ""
+    if room_mode:
+        # A shared room must not import one member's host-local private profile.
+        # Speaker attribution travels on chat events; runtime identity/aliases stay out.
+        profile = {"display": "", "work": "", "timezone": ""}
+        timezone_name = ""
 
     # Chat commands on session traces. They are ops, not user turns — the
     # command text is not recorded as a message.
@@ -1283,12 +1573,12 @@ def _main_impl(argv: list[str] | None = None) -> int:
         limit=args.limit,
         system=system,
         include_clock=_clock_on,
-        user_id=resolved.user.id,
+        user_id="" if room_mode else resolved.user.id,
         user_display=profile.get("display", ""),
         work=profile.get("work", ""),
         project=project,
         timezone_name=timezone_name,
-        aliases=resolved.user.aliases,
+        aliases=[] if room_mode else resolved.user.aliases,
         # AGENTS_CLOCK=0 suppresses every real-time leak for frozen/replay
         # worlds: the <clock> message AND the session start_date stamp.
         start_date=resolved.session.start_date if _clock_on else "",
@@ -1298,6 +1588,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         channel=args.channel,
         turn_tier=turn_tier,
         session_events=session_events,
+        room_mode=room_mode,
+        speaker_label=speaker_label,
+        allow_reactions=bool(args.conversation or args.chat_target),
     )
     if args.assemble_only or not args.complete:
         print(
@@ -1337,6 +1630,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
             args.user,
             resolved.user.id,
             project=project,
+            actor=actor,
+            conversation=args.conversation,
+            platform_message_id=args.platform_message_id,
+            delivery_kind="initial",
+            room_mode=room_mode,
         )
     tools = openai_tools(workspace=ws)
     model_override = args.model
@@ -1368,6 +1666,22 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     req = turn_request(messages, tools or None)
     max_rounds = max(1, getattr(args, "max_tool_rounds", 12))
+    steer_offset = 0
+
+    def drain_steering() -> int:
+        nonlocal steer_offset
+        additions, steer_offset = _drain_steering(
+            session,
+            args,
+            resolved,
+            project=project,
+            room_mode=room_mode,
+            offset=steer_offset,
+        )
+        if additions:
+            messages.extend(additions)
+        return len(additions)
+
     last_scratch = ""
     if _interrupted():
         print("[!] interrupted", file=sys.stderr)
@@ -1445,6 +1759,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                         repair_noticed.add((ev.get("tool"), ev.get("error")))
                     messages.append({"role": "assistant", "content": result.text or None})
                     messages.append({"role": "user", "content": _repair_notice(unrepaired)})
+                    drain_steering()
                     try:
                         result = _complete_once(
                             provider,
@@ -1479,6 +1794,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             }
         )
         messages.extend(tool_msgs)
+        drain_steering()
         if _interrupted():
             print("[!] interrupted", file=sys.stderr)
             _emit_trailer(
@@ -1545,6 +1861,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             }
         )
         messages.extend(tool_msgs)
+        drain_steering()
         messages.append(
             {
                 "role": "user",
@@ -1638,6 +1955,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     "response flagged: " + "; ".join(response_flags),
                     file=sys.stderr,
                 )
+    final_text, reaction_directives = _extract_reaction_directives(final_text)
     if final_text:
         _record(
             session,
@@ -1647,6 +1965,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
             args.user,
             resolved.user.id,
             project=project,
+            actor=_turn_actor(args, resolved, role="assistant"),
+            conversation=args.conversation,
+            room_mode=room_mode,
         )
 
     seal_digest, seal_error = "", ""
@@ -1669,6 +1990,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         seal_error=seal_error,
         response_flags=response_flags,
         clarify=turn_clarifies[-1] if turn_clarifies else None,
+        reactions=reaction_directives,
+        conversation=args.conversation,
+        chat_target=args.chat_target,
     )
     return 0
 
@@ -1677,7 +2001,13 @@ def main(argv: list[str] | None = None) -> int:
     """Run the loop, restoring host-level env vars it sets for children."""
     saved = {
         k: os.environ.get(k)
-        for k in ("AGENTS_PERSONA", "AGENTS_WORKSPACE", "AGENTS_TOOLSET")
+        for k in (
+            "AGENTS_PERSONA",
+            "AGENTS_WORKSPACE",
+            "AGENTS_TOOLSET",
+            "AGENTS_CHAT_TARGET",
+            "AGENTS_CONVERSATION",
+        )
     }
     try:
         return _main_impl(argv)

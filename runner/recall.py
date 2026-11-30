@@ -76,6 +76,7 @@ class RecallRequest:
     query: str
     project: str = ""
     limit: int = DEFAULT_MAX_HITS
+    room_mode: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,7 +209,12 @@ def _command_provider(request: RecallRequest) -> list[RecallHit]:
     if not argv:
         return []
     payload = json.dumps(
-        {"query": request.query, "project": request.project, "limit": request.limit},
+        {
+            "query": request.query,
+            "project": request.project,
+            "limit": request.limit,
+            "room_mode": request.room_mode,
+        },
         ensure_ascii=False,
     )
     try:
@@ -354,6 +360,7 @@ def collect_hits(
     *,
     workspace=None,
     project: str = "",
+    room_mode: bool = False,
 ) -> list[RecallHit]:
     """Run the enabled sources. Empty when recall is off or nothing matches."""
     if not recall_enabled(workspace):
@@ -364,8 +371,12 @@ def collect_hits(
     if len(text) > _QUERY_MAX:
         text = text[:_QUERY_MAX]
     max_chars, max_hits = _limits(workspace)
-    request = RecallRequest(query=text, project=project or "", limit=max_hits)
+    request = RecallRequest(query=text, project=project or "", limit=max_hits, room_mode=room_mode)
     sources = set(recall_sources(workspace))
+    if room_mode:
+        # Shared rooms fail closed: host-local memory/command providers may be
+        # private to one member. The bounded repo scan is workspace-shared context.
+        sources &= {"repo"}
     hits: list[RecallHit] = []
     if "registered" in sources:
         for provider in list(_providers):
@@ -419,6 +430,7 @@ def recall_message(
     *,
     workspace=None,
     project: str = "",
+    room_mode: bool = False,
 ) -> str:
     """The context message body, or ``""`` when there is nothing to inject."""
-    return format_recall(collect_hits(query, workspace=workspace, project=project))
+    return format_recall(collect_hits(query, workspace=workspace, project=project, room_mode=room_mode))
