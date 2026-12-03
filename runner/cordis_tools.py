@@ -12,7 +12,13 @@ from .fence import HarnessError, HarnessMessage
 from .executor import execute_job
 from .helpjson import declared_argv, select_command, with_discovered_commands
 from .modules import find_module, find_module_for_tool, list_modules, openai_tool_name
-from .toolsets import command_allowed, filter_modules, module_allowed
+from .toolsets import (
+    command_allowed,
+    filter_modules,
+    filter_room_modules,
+    module_allowed,
+    room_module_allowed,
+)
 from .receipts import harness_failure, make_receipt, subprocess_succeeded
 from .redact import redact_tool_output
 from . import session_gate
@@ -590,6 +596,7 @@ def run_cordis_tool(
     default_timezone: str = "",
     session: str = "",
     workspace: Any = None,
+    room_mode: bool = False,
 ) -> CordisOutcome:
     """Execute one Cordis tool. Receipts are derived from this outcome."""
     tool = name.strip().lower()
@@ -617,8 +624,11 @@ def run_cordis_tool(
     if tool == "list_catalog":
         kind = str(args.get("kind") or "").strip().lower()
         query = str(args.get("query") or args.get("domain") or "").strip().lower()
-        rows = filter_modules(
-            list_modules(), channel=default_channel, workspace=workspace
+        rows = filter_room_modules(
+            filter_modules(
+                list_modules(), channel=default_channel, workspace=workspace
+            ),
+            room_mode=room_mode,
         )
         if kind:
             rows = [m for m in rows if str(m.get("kind") or "").lower() == kind]
@@ -643,6 +653,12 @@ def run_cordis_tool(
         mod = find_module(mod_name)
         if mod is None:
             return _outcome(f"unknown module {mod_name}", success=False, tool="load_schema")
+        if not room_module_allowed(str(mod.get("name") or mod_name), room_mode=room_mode):
+            return _outcome(
+                HarnessError(f"refused: module {mod_name} is private outside shared rooms"),
+                success=False,
+                tool="load_schema",
+            )
         if not module_allowed(
             str(mod.get("name") or mod_name),
             channel=default_channel,
@@ -690,6 +706,7 @@ def run_cordis_tool(
                 default_timezone=default_timezone,
                 session=session,
                 workspace=workspace,
+                room_mode=room_mode,
             )
             return inner
         if mod_name == "read_content":
@@ -700,6 +717,12 @@ def run_cordis_tool(
         if mod is None:
             return _outcome(
                 HarnessError(f"refused: unknown module {mod_name}"),
+                success=False,
+                tool=mod_name or "call_job",
+            )
+        if not room_module_allowed(str(mod.get("name") or mod_name), room_mode=room_mode):
+            return _outcome(
+                HarnessError(f"refused: module {mod_name} is private outside shared rooms"),
                 success=False,
                 tool=mod_name or "call_job",
             )
@@ -922,6 +945,7 @@ def handle_cordis_tool(
     default_timezone: str = "",
     session: str = "",
     workspace: Any = None,
+    room_mode: bool = False,
 ) -> str:
     outcome = run_cordis_tool(
         name,
@@ -931,6 +955,7 @@ def handle_cordis_tool(
         default_timezone=default_timezone,
         session=session,
         workspace=workspace,
+        room_mode=room_mode,
     )
     if outcome.notice:
         return outcome.text + "\n" + outcome.notice

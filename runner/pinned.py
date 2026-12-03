@@ -173,7 +173,9 @@ def _example_call(module_name: str, arguments: dict[str, Any]) -> str:
     )
 
 
-def pinned_entries(*, workspace: Any = None, channel: str = "") -> list[dict[str, Any]]:
+def pinned_entries(
+    *, workspace: Any = None, channel: str = "", room_mode: bool = False
+) -> list[dict[str, Any]]:
     """One entry per pinned command, or an ``unavailable`` entry per module.
 
     A discovery failure is reported as a line instead of crashing or being
@@ -181,10 +183,13 @@ def pinned_entries(*, workspace: Any = None, channel: str = "") -> list[dict[str
     other prompt surface — an out-of-scope pinned verb would leak its
     module into a restricted deployment and eat the block's char cap.
     """
-    from .toolsets import filter_modules
+    from .toolsets import filter_modules, filter_room_modules
 
     entries: list[dict[str, Any]] = []
-    rows = filter_modules(list_modules(workspace=workspace), channel=channel, workspace=workspace)
+    rows = filter_room_modules(
+        filter_modules(list_modules(workspace=workspace), channel=channel, workspace=workspace),
+        room_mode=room_mode,
+    )
     for mod in rows:
         if not mod.get("pin"):
             continue
@@ -314,7 +319,7 @@ def _char_cap() -> int:
 
 
 def pinned_verbs_prompt_block(
-    limit: int = 0, *, workspace: Any = None, channel: str = ""
+    limit: int = 0, *, workspace: Any = None, channel: str = "", room_mode: bool = False
 ) -> str:
     """System-prefix fragment. Empty when disabled or nothing is pinned."""
     if disabled():
@@ -322,7 +327,7 @@ def pinned_verbs_prompt_block(
     if not limit:
         limit = _char_cap()
     try:
-        entries = pinned_entries(workspace=workspace, channel=channel)
+        entries = pinned_entries(workspace=workspace, channel=channel, room_mode=room_mode)
     except Exception as exc:  # noqa: BLE001 - a broken catalog must not kill the turn
         return f"pinned: unavailable ({type(exc).__name__}: {exc})"
     if not entries:

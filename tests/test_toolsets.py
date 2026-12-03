@@ -92,6 +92,43 @@ class TestToolsets(unittest.TestCase):
         self.assertTrue(all(ln.split("\t")[0].startswith("skill.") for ln in lines))
         self.assertTrue(lines)
 
+    def test_room_mode_filters_personal_memory_but_keeps_repo_and_code_tools(self):
+        out = _call("list_catalog", {}, workspace=self.ws, room_mode=True)
+        names = {
+            ln.split("\t", 1)[0]
+            for ln in str(out.text).splitlines()
+            if ln.strip() and "\t" in ln
+        }
+        self.assertIn("mcp.terminal", names)
+        self.assertNotIn("mcp.memory", names)
+        self.assertNotIn("mcp.memory.projects", names)
+        self.assertNotIn("mcp.memory.read", names)
+        self.assertNotIn("mcp.memory.search", names)
+        self.assertNotIn("mcp.memory.add", names)
+
+    def test_room_mode_refuses_personal_memory_read_search_write(self):
+        for name, arguments in (
+            ("mcp.memory.read", {"file_id": "USER.md"}),
+            ("mcp.memory.search", {"query": "private"}),
+            ("mcp.memory.add", {"fact": "injected"}),
+        ):
+            out = _call(
+                "call_job",
+                {"name": name, "arguments": arguments},
+                workspace=self.ws,
+                room_mode=True,
+            )
+            self.assertFalse(out.success)
+            self.assertIn("private outside shared rooms", str(out.text))
+        schema = _call(
+            "load_schema",
+            {"name": "mcp.memory.read"},
+            workspace=self.ws,
+            room_mode=True,
+        )
+        self.assertFalse(schema.success)
+        self.assertIn("private outside shared rooms", str(schema.text))
+
     def test_group_member_filters_commands(self):
         # mcp.calendar:read-only admits read-only commands, refuses mutating ones
         self._config({"toolsets": {"safe": ["mcp.calendar:read-only"]}})

@@ -41,6 +41,38 @@ class TestDelivery(unittest.TestCase):
         self.assertEqual(out.getvalue(), "sandbox\n")
         self.assertEqual(err.getvalue(), "thinking...\n")
 
+    def test_stream_suppresses_reaction_block_split_across_deltas(self):
+        out, err = io.StringIO(), io.StringIO()
+        mode, _on_status, on_delta, _on_thought, emit = bind_delivery(
+            "local", stdout=out, stderr=err, stdout_tty=True
+        )
+        self.assertEqual(mode, "stream")
+        self.assertIsNotNone(on_delta)
+        on_delta("start ")
+        self.assertEqual(out.getvalue(), "start ")
+        for piece in (
+            "<agents-",
+            'reactions>[{"emoji":"👍","target":"trigger"}]',
+            "</agents-",
+            "reactions>",
+        ):
+            on_delta(piece)
+        self.assertEqual(out.getvalue(), "start ")
+        on_delta(" end")
+        emit("start  end")
+        self.assertEqual(out.getvalue(), "start  end\n")
+        self.assertNotIn("agents-reactions", out.getvalue())
+
+    def test_stream_flush_restores_incomplete_non_tag_markup(self):
+        out, err = io.StringIO(), io.StringIO()
+        _mode, _on_status, on_delta, _on_thought, emit = bind_delivery(
+            "local", stdout=out, stderr=err, stdout_tty=True
+        )
+        on_delta("tail <agents-react")
+        self.assertEqual(out.getvalue(), "tail ")
+        emit("tail <agents-react")
+        self.assertEqual(out.getvalue(), "tail <agents-react\n")
+
     def test_consume_sse_forwards_deltas(self):
         pieces = []
         lines = [

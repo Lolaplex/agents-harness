@@ -23,6 +23,26 @@ from .workspace_config import merged_section
 _UNRESTRICTED = frozenset({"", "all", "off", "none", "0"})
 
 
+def room_module_allowed(name: str, *, room_mode: bool = False) -> bool:
+    """Shared-room module privacy gate. Host-personal memory verbs fail closed."""
+    if not room_mode:
+        return True
+    needle = (name or "").strip().lower()
+    return needle != "mcp.memory" and not needle.startswith("mcp.memory.")
+
+
+def filter_room_modules(
+    rows: list[dict[str, Any]], *, room_mode: bool = False
+) -> list[dict[str, Any]]:
+    if not room_mode:
+        return rows
+    return [
+        row
+        for row in rows
+        if room_module_allowed(str(row.get("name") or ""), room_mode=True)
+    ]
+
+
 def defined_sets(workspace: Any = None) -> dict[str, list[str]]:
     """Merged set name → member glob list (host first, workspace wins)."""
     sets: dict[str, list[str]] = {}
