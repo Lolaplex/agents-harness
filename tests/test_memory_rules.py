@@ -66,6 +66,20 @@ def test_augment_system_includes_rules(monkeypatch):
     assert "Be brief" in out
 
 
+def test_room_mode_suppresses_memory_rules(monkeypatch):
+    from runner.loop import _augment_system
+
+    monkeypatch.setattr("runner.loop.skills_prompt_block", lambda workspace=None: "")
+    with mock.patch(
+        "runner.loop.memory_rules_prompt_block",
+        return_value="<memory_rules>\n- private fact\n</memory_rules>",
+    ) as rules:
+        out = _augment_system("You are test.", project="", room_mode=True)
+    rules.assert_not_called()
+    assert "private fact" not in out
+    assert "<memory_rules>" not in out
+
+
 def test_calendar_update_delete_argv():
     from runner.cordis_tools import _arguments_to_argv
 

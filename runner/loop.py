@@ -23,7 +23,7 @@ from .attachments import render_user_content, vision_enabled
 from .catalog import catalog_full_enabled, compact_catalog_rows
 from .cordis_tools import is_cordis_tool, receipt_for, run_cordis_tool
 from .fence import FENCE_SYSTEM_NOTE, HarnessError, HarnessMessage, fence_untrusted, present_tool_result
-from .delivery import bind_delivery, emit_sideband
+from .delivery import ReactionDeltaSink, bind_delivery, emit_sideband
 from .executor import execute_job, list_schedules
 from .modules import (
     find_module,
@@ -188,16 +188,14 @@ def _speaker_label(actor: dict[str, Any] | None) -> str:
         or str(a.get("username") or "")
     )
     label = re.sub(r"[\x00-\x1f\x7f]+", " ", label)
-    label = label.replace("<", "").replace(">", "")
-    label = " ".join(label.split())[:40].strip().strip(":")
+    label = label.replace("<", "").replace(">", "").replace(":", " ")
+    label = " ".join(label.split())[:40].strip()
     if not label:
         key = str(a.get("user_id") or a.get("did") or a.get("subject") or "unknown")
         label = "member-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:4]
     lowered = label.lower()
-    if lowered in {"system", "assistant", "tool", "user", "klanker"} or any(
-        lowered.startswith(name + " ") or lowered.startswith(name + "-")
-        for name in ("system", "assistant", "tool", "user", "klanker")
-    ):
+    leading = re.split(r"[\s-]+", lowered, maxsplit=1)[0]
+    if leading in {"system", "assistant", "tool", "user", "klanker"}:
         label += "-member"
     return label
 
@@ -218,6 +216,7 @@ _REACTIONS_BLOCK_RE = re.compile(
     r"<agents-reactions>\s*(\[.*?\])\s*</agents-reactions>",
     re.IGNORECASE | re.DOTALL,
 )
+_REACTIONS_PER_TURN_CAP = 5
 
 
 def _extract_reaction_directives(text: str) -> tuple[str, list[dict[str, Any]]]:
@@ -254,7 +253,7 @@ def _extract_reaction_directives(text: str) -> tuple[str, list[dict[str, Any]]]:
         pieces.append(source[pos:first])
         pos = last
     pieces.append(source[pos:])
-    return "".join(pieces).strip(), reactions
+    return "".join(pieces).strip(), reactions[:_REACTIONS_PER_TURN_CAP]
 
 
 def _read_steering_items(offset: int) -> tuple[list[dict[str, Any]], int]:
@@ -311,12 +310,16 @@ def _drain_steering(
         base = _turn_actor(args, resolved, role="user")
         supplied = item.get("actor") if isinstance(item.get("actor"), dict) else {}
         clean_supplied = {str(k): str(v) for k, v in supplied.items() if str(v).strip()}
-        actor = {**base, **clean_supplied}
         supplied_subject = str(clean_supplied.get("subject") or "")
-        if supplied_subject and supplied_subject != str(base.get("subject") or "") and "user_id" not in clean_supplied:
-            # A different human steering the turn must not inherit the original
-            # speaker's canonical user id merely because both rows share a process.
-            actor.pop("user_id", None)
+        cross_actor = bool(supplied_subject) and supplied_subject != str(base.get("subject") or "")
+        if cross_actor:
+            actor = dict(clean_supplied)
+            actor.setdefault("kind", str(base.get("kind") or "user"))
+            provider = str(base.get("provider") or getattr(args, "channel", "") or "")
+            if provider:
+                actor.setdefault("provider", provider)
+        else:
+            actor = {**base, **clean_supplied}
         text = str(item.get("text") or "").strip()
         if not text:
             continue
@@ -502,6 +505,7 @@ def _augment_system(
     channel: str = "",
     turn_tier: str = "agent",
     allow_reactions: bool = False,
+    room_mode: bool = False,
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
     chunks.append(FENCE_SYSTEM_NOTE)
@@ -511,9 +515,10 @@ def _augment_system(
     chunks.append(GROUNDING_NOTE)
     if allow_reactions:
         chunks.append(EXPRESSIVE_REACTION_NOTE)
-    rules = memory_rules_prompt_block(project, workspace=workspace)
-    if rules:
-        chunks.append(rules)
+    if not room_mode:
+        rules = memory_rules_prompt_block(project, workspace=workspace)
+        if rules:
+            chunks.append(rules)
     fast = turn_tier == "fast"
     if fast:
         chunks.append(FAST_TIER_NOTE)
@@ -521,7 +526,7 @@ def _augment_system(
         block = skills_prompt_block(workspace)
         if block:
             chunks.append(block)
-        pinned = pinned_verbs_prompt_block(workspace=workspace, channel=channel)
+        pinned = pinned_verbs_prompt_block(workspace=workspace, channel=channel, room_mode=room_mode)
         if pinned:
             chunks.append(pinned)
     line = recall_prompt_line(workspace)
@@ -607,6 +612,7 @@ def _run_tool_calls(
     clarifies: list[dict[str, Any]] | None = None,
     workspace: Any = None,
     events: list[dict[str, Any]] | None = None,
+    room_mode: bool = False,
 ) -> list[dict[str, Any]]:
     """Route tool_calls through the Cordis tools (closed carrier) with loop protection and trace recording."""
     messages: list[dict[str, Any]] = []
@@ -669,6 +675,7 @@ def _run_tool_calls(
                     default_timezone=default_timezone,
                     session=session,
                     workspace=workspace,
+                    room_mode=room_mode,
                 )
                 content = outcome.text
                 notice = outcome.notice
@@ -761,6 +768,7 @@ def _unrepaired_mutation_failures(events: list[dict[str, Any]]) -> list[dict[str
 
 
 _REPAIR_NOTICE_CAP = 3
+_POST_RESPONSE_STEER_CAP = 2
 
 
 def _repair_notice(failures: list[dict[str, Any]]) -> str:
@@ -881,11 +889,15 @@ def _skills_for_prompt(
     channel: str = "",
     *,
     compact: bool = False,
+    room_mode: bool = False,
 ) -> list[tuple[str, str]]:
-    from .toolsets import filter_modules
+    from .toolsets import filter_modules, filter_room_modules
 
-    modules = filter_modules(
-        list_modules(workspace=workspace), channel=channel, workspace=workspace
+    modules = filter_room_modules(
+        filter_modules(
+            list_modules(workspace=workspace), channel=channel, workspace=workspace
+        ),
+        room_mode=room_mode,
     )
     if compact and not catalog_full_enabled():
         return compact_catalog_rows(modules)
@@ -932,6 +944,7 @@ def build_payload(
         channel=channel,
         turn_tier=turn_tier,
         allow_reactions=allow_reactions,
+        room_mode=room_mode,
     )
     user_content = render_user_content(user_message, attachments, vision=vision)
     if room_mode and speaker_label and user_content:
@@ -997,6 +1010,7 @@ def build_payload(
             workspace,
             channel=channel,
             compact=turn_tier in ("agent", "deep"),
+            room_mode=room_mode,
         )
     parts = PromptParts(
         instructions=system,
@@ -1242,7 +1256,11 @@ def _complete_once(
     metadata: dict[str, Any] | None = None,
 ) -> CompletionResult:
     t0 = time.perf_counter()
-    result = provider.complete(req)
+    try:
+        result = provider.complete(req)
+    finally:
+        if isinstance(req.on_delta, ReactionDeltaSink):
+            req.on_delta.flush()
     duration_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     usage = getattr(result, "usage", None)
     if usage is None and isinstance(getattr(result, "raw", None), dict):
@@ -1718,6 +1736,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     turn_events: list[dict[str, Any]] = []
     repair_noticed: set[tuple[Any, Any]] = set()
     repair_attempts = 0
+    post_steer_continuations = 0
     try:
         repair_max = int(os.environ.get("AGENTS_REPAIR_MAX", "2"))
     except ValueError:
@@ -1742,6 +1761,26 @@ def _main_impl(argv: list[str] | None = None) -> int:
             )
             return 0
         if not result.tool_calls:
+            if post_steer_continuations < _POST_RESPONSE_STEER_CAP:
+                steering_at = len(messages)
+                if drain_steering():
+                    post_steer_continuations += 1
+                    messages.insert(
+                        steering_at,
+                        {"role": "assistant", "content": result.text or None},
+                    )
+                    try:
+                        result = _complete_once(
+                            provider,
+                            turn_request(messages, tools),
+                            session=session,
+                            metadata=turn_trace_metadata,
+                        )
+                    except Exception:
+                        break
+                    if (result.text or "").strip():
+                        last_scratch = result.text.strip()
+                    continue
             # Truthfulness invariant: a turn may not end while a mutating
             # call this turn failed and was neither repaired nor disclosed.
             # Each distinct failure is named exactly once — a genuinely
@@ -1785,6 +1824,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             clarifies=turn_clarifies,
             workspace=ws,
             events=turn_events,
+            room_mode=room_mode,
         )
         messages.append(
             {
@@ -1852,6 +1892,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             turn_cache=turn_cache,
             receipts=turn_receipts,
             workspace=ws,
+            room_mode=room_mode,
         )
         messages.append(
             {
