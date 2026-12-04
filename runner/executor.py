@@ -299,21 +299,38 @@ def _permitted(path: Path, root: Path) -> bool:
     return False
 
 
+def _denied_root_paths() -> list[Path]:
+    """``denied_paths`` for the active workspace, empty when unresolvable."""
+    try:
+        from agents_workspace import denied_paths
+
+        return list(denied_paths(Workspace.from_env()))
+    except Exception:
+        return []
+
+
 def refuse_workspace(cwd: str | Path | None, root: Path | None = None) -> str | None:
     """Refuse a working directory that resolves outside the locked workspace.
 
-    Only the directory the engine hands to a verb is checked. A verb's own
+    ``denied_paths`` (host secrets, keys, pending approvals, ws members,
+    control-plane files) are refused always — even when the lock is off and
+    even when ``ws.dir`` or ``host.run`` sits inside the allowed roots. Only
+    the directory the engine hands to a verb is checked. A verb's own
     arguments are the verb's business: the terminal already confines every
     path it resolves, and guessing which argument is a path refused ordinary
     text such as a branch name or a date.
     """
+    if cwd is None or not str(cwd).strip():
+        return None
+    candidate = Path(str(cwd)).expanduser()
+    for denied in _denied_root_paths():
+        if _under(denied, candidate):
+            return _ESCAPE
     if root is None:
         root = workdir_root()
     if root is None:
         return None
-    if cwd is None or not str(cwd).strip():
-        return None
-    if not _permitted(Path(str(cwd)).expanduser(), root):
+    if not _permitted(candidate, root):
         return _ESCAPE
     return None
 
