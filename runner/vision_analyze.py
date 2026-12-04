@@ -28,6 +28,31 @@ def _err(msg: str) -> int:
     return 2
 
 
+def _confine_image_path(path: Path) -> None:
+    """Refuse images inside ``denied_paths`` always, and outside the allowed
+    roots when the workdir lock is on. The image bytes are base64-shipped to
+    a remote provider, so a host secret or key file must never pass."""
+    try:
+        from agents_workspace import Workspace, allowed_roots, denied_paths
+    except ImportError:
+        return
+    try:
+        ws = Workspace.from_env()
+    except Exception:
+        return
+    from .executor import _under, workdir_root
+
+    for denied in denied_paths(ws):
+        if _under(denied, path):
+            raise ValueError(f"image path is inside a denied host/workspace path: {path}")
+    if workdir_root() is None:
+        return
+    roots = list(allowed_roots(ws))
+    roots.append(ws.workdir)
+    if not any(_under(root, path) for root in roots):
+        raise ValueError(f"image path escapes the workspace boundary: {path}")
+
+
 def analyze(
     image: str,
     *,
@@ -36,6 +61,7 @@ def analyze(
     model: str = "",
 ) -> dict[str, Any]:
     path = Path(image).expanduser().resolve(strict=False)
+    _confine_image_path(path)
     mime = IMAGE_TYPES.get(path.suffix.lower())
     if mime is None:
         raise ValueError(f"not a supported image type: {path.suffix or path.name}")

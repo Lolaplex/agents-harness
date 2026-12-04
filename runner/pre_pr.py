@@ -389,6 +389,64 @@ def _kind_of(argv: list[str]) -> str:
     return "other"
 
 
+def _tool_subprocess_env() -> dict[str, str]:
+    """Environment for untrusted repo test/build scripts.
+
+    ``os.environ.copy()`` would hand ``LLM_API_KEY``, ``GITHUB_TOKEN`` and
+    the approval token to any script a repository happens to declare. The
+    workspace ``tool`` role strips LLM and infra secrets plus the
+    tool-only strip list; when the workspace resolver is unavailable the
+    same keys are removed manually.
+    """
+    try:
+        from agents_workspace import Workspace
+
+        return Workspace.from_env().env(os.environ, role="tool")
+    except Exception:
+        pass
+    env = dict(os.environ)
+    try:
+        from agents_workspace import INFRA_SECRET_KEYS, LLM_SECRET_KEYS
+
+        secret_keys = set(INFRA_SECRET_KEYS) | set(LLM_SECRET_KEYS)
+    except ImportError:
+        secret_keys = {
+            "RELAY_SECRET",
+            "GATEWAY_SECRET",
+            "RELAY_WEB_TOKEN",
+            "TELEGRAM_BOT_TOKEN",
+            "DISCORD_BOT_TOKEN",
+            "WEBHOOK_SECRET",
+            "DOCKER_HOST",
+            "AGENTS_SYNC_SERVER_SECRET",
+            "AGENTS_TERMINAL_NOTIFY_SECRET",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "XAI_API_KEY",
+            "GROQ_API_KEY",
+            "OPENROUTER_API_KEY",
+            "MISTRAL_API_KEY",
+            "LMSTUDIO_API_KEY",
+            "AZURE_SPEECH_KEY",
+            "AZURE_TTS_KEY",
+            "LLM_API_KEY",
+        }
+    secret_keys |= {
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GIT_ASKPASS",
+        "AGENTS_APPROVAL_TOKEN",
+        "AGENTS_ACP_API_KEY",
+        "AGENTS_SYNC_TOKEN",
+        "AGENTS_CALENDAR_PASSWORD",
+    }
+    for key in secret_keys:
+        env.pop(key, None)
+    return env
+
+
 def _run_one(root: Path, row: dict[str, Any], timeout: int) -> dict[str, Any]:
     argv = [str(item) for item in row.get("argv") or []]
     result: dict[str, Any] = {
@@ -412,7 +470,7 @@ def _run_one(root: Path, row: dict[str, Any], timeout: int) -> dict[str, Any]:
             text=True,
             timeout=timeout,
             shell=False,
-            env=os.environ.copy(),
+            env=_tool_subprocess_env(),
         )
     except subprocess.TimeoutExpired as exc:
         result["status"] = "timeout"

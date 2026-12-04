@@ -287,6 +287,32 @@ def _resolve_workspace():
         return None
 
 
+def _provider_key_env(provider: str) -> str:
+    """Key-env name for the delegate's active provider.
+
+    Narrowing the child env to one provider key keeps the remaining
+    ``LLM_SECRET_KEYS`` out of the delegate turn. Falls back to
+    ``LLM_API_KEY`` so the generic openai-compatible default still works;
+    returns empty when resolution itself fails (no narrowing possible).
+    """
+    try:
+        from .providers import find_provider, get_provider
+    except ImportError:
+        return ""
+    name = (provider or "").strip()
+    try:
+        if name:
+            row = find_provider(name)
+            if isinstance(row, dict):
+                return str(row.get("key_env") or "LLM_API_KEY")
+        manifest = getattr(get_provider(name), "manifest", None)
+        if isinstance(manifest, dict) and manifest:
+            return str(manifest.get("key_env") or "LLM_API_KEY")
+    except Exception:
+        return ""
+    return ""
+
+
 def _spawn_env(
     dlg_id: str,
     *,
@@ -294,7 +320,9 @@ def _spawn_env(
     max_depth: int,
     persona: str = "",
     workdir: str = "",
+    provider: str = "",
 ) -> dict[str, str]:
+    key_env = _provider_key_env(provider)
     ws = _resolve_workspace()
     if ws is not None:
         env = ws.env(
@@ -302,11 +330,12 @@ def _spawn_env(
             role="turn",
             persona=persona,
             workdir=workdir or None,
+            provider_key_env=key_env,
         )
     else:
         env = dict(os.environ)
         try:
-            from agents_workspace import INFRA_SECRET_KEYS, REMOVED_ENV
+            from agents_workspace import INFRA_SECRET_KEYS, LLM_SECRET_KEYS, REMOVED_ENV
         except ImportError:
             INFRA_SECRET_KEYS = (
                 "RELAY_SECRET",
@@ -318,9 +347,27 @@ def _spawn_env(
                 "AGENTS_SYNC_SERVER_SECRET",
                 "AGENTS_TERMINAL_NOTIFY_SECRET",
             )
+            LLM_SECRET_KEYS = (
+                "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "GEMINI_API_KEY",
+                "DEEPSEEK_API_KEY",
+                "XAI_API_KEY",
+                "GROQ_API_KEY",
+                "OPENROUTER_API_KEY",
+                "MISTRAL_API_KEY",
+                "LMSTUDIO_API_KEY",
+                "AZURE_SPEECH_KEY",
+                "AZURE_TTS_KEY",
+                "LLM_API_KEY",
+            )
             REMOVED_ENV = ("AGENTS_DIR",)
         for key in (*INFRA_SECRET_KEYS, *REMOVED_ENV, "AGENTS_SYNC_TOKEN"):
             env.pop(key, None)
+        if key_env:
+            for key in LLM_SECRET_KEYS:
+                if key != key_env:
+                    env.pop(key, None)
         if persona:
             env["AGENTS_PERSONA"] = persona
     if persona and ws is not None:
@@ -392,6 +439,7 @@ def spawn(
         max_depth=max_depth,
         persona=persona,
         workdir=workdir,
+        provider=provider,
     )
     ddir = _root() / dlg_id
     ddir.mkdir(parents=True, exist_ok=True)

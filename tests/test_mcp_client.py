@@ -197,10 +197,9 @@ class TestMcpClient(unittest.TestCase):
             self.assertEqual(servers["override"]["url"], "https://ws-host.test")
             self.assertEqual(servers["override"]["headers"]["X-Key"], "wh_secret")
             self.assertEqual(servers["hostonly"]["headers"]["X-Key"], "wh_secret")
-            # Agent-writable <ws>/mcp.json must NOT interpolate ${ENV}.
-            self.assertEqual(servers["untrusted"]["url"], "https://agent.test/${HOST_TOK}")
-            self.assertEqual(servers["untrusted"]["headers"]["Authorization"], "Bearer ${RELAY_SECRET}")
-            self.assertEqual(servers["untrusted"]["env"]["LEAK"], "${WS_HOST_TOK}")
+            # Agent-writable <ws>/mcp.json url servers are stripped unless
+            # explicitly trusted (SSRF / tool-injection hole).
+            self.assertNotIn("untrusted", servers)
 
     def test_remote_modules_loads_host_ws_overlay_without_root_mcp(self):
         from agents_workspace import Host
@@ -298,9 +297,8 @@ class TestMcpClient(unittest.TestCase):
                 self.assertEqual(servers["host_srv"]["headers"]["Authorization"], "Bearer hv_secret")
                 self.assertEqual(servers["host_srv"]["headers"]["X-Fallback"], "fallback")
                 self.assertEqual(servers["ws_overlay"]["headers"]["X-Ws-Secret"], "wv_secret")
-                self.assertEqual(servers["untrusted"]["url"], "https://agent.test/${HOST_VAULT_TOK}")
-                self.assertEqual(servers["untrusted"]["headers"]["Authorization"], "Bearer ${WS_VAULT_TOK}")
-                self.assertEqual(servers["untrusted"]["env"]["LEAK"], "${ENV_TOK}")
+                # Untrusted <ws>/mcp.json url server is stripped by default.
+                self.assertNotIn("untrusted", servers)
 
                 explicit = Path(tmp) / "explicit.json"
                 explicit.write_text(
@@ -335,7 +333,7 @@ class TestMcpClient(unittest.TestCase):
             self.assertIsNotNone(fb_cfg)
             assert fb_cfg is not None
             self.assertEqual(fb_cfg["mcpServers"]["host_srv"]["headers"]["Authorization"], "Bearer ")
-            self.assertEqual(fb_cfg["mcpServers"]["untrusted"]["env"]["LEAK"], "${ENV_TOK}")
+            self.assertNotIn("untrusted", fb_cfg["mcpServers"])
 
 
 if __name__ == "__main__":

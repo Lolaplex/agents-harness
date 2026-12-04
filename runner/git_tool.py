@@ -513,6 +513,32 @@ def _read_ident(repo: Path, which: str) -> Identity | None:
     return _parse_var_ident(out)
 
 
+def _workspace_confine_repo(path: Path) -> None:
+    """Refuse repositories inside ``denied_paths`` always, and outside the
+    allowed roots when the workdir lock is on. Host secrets, keys, pending
+    approvals and workspace control-plane files must never be a git target,
+    even when ``ws.dir`` or ``host.run`` is itself allowed."""
+    try:
+        from agents_workspace import Workspace, allowed_roots, denied_paths
+    except ImportError:
+        return
+    try:
+        ws = Workspace.from_env()
+    except Exception:
+        return
+    from .executor import _under, workdir_root
+
+    for denied in denied_paths(ws):
+        if _under(denied, path):
+            raise GitToolError(f"repository path is inside a denied host/workspace path: {path}")
+    if workdir_root() is None:
+        return
+    roots = list(allowed_roots(ws))
+    roots.append(ws.workdir)
+    if not any(_under(root, path) for root in roots):
+        raise GitToolError(f"repository escapes the workspace boundary: {path}")
+
+
 def _resolve_repo(explicit: str) -> Path:
     raw = (explicit or "").strip() or os.environ.get("AGENTS_GIT_REPO", "").strip()
     if raw:
@@ -524,6 +550,7 @@ def _resolve_repo(explicit: str) -> Path:
         path = Path(out.strip()).resolve()
     if not path.exists():
         raise GitToolError(f"repository does not exist: {path}")
+    _workspace_confine_repo(path)
     code, _out, _err = _git_text(["rev-parse", "--is-inside-work-tree"], path)
     if code != 0:
         raise GitToolError(f"not a git repository: {path}")

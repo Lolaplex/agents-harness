@@ -276,7 +276,7 @@ def load_mcp_config(path: Path | None = None) -> dict[str, Any] | None:
             # Agent-writable <ws>/mcp.json must never expand ${ENV} or vault
             # secrets, and stdio servers need an approval-policy allow.
             raw_ws = _strip_untrusted_stdio(raw_ws, data)
-            data = _merge_mcp(data, raw_ws)
+            data = _merge_ws_overlay(data, raw_ws)
             found = True
     if not found or not data:
         return None
@@ -296,11 +296,11 @@ def server_map(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _ws_stdio_permitted(server: str) -> bool:
-    """An approval rule ``allow`` on ``mcp.stdio:<server>`` (or ``*``)
-    explicitly permits a ws-overlay stdio server. ``deny``/``ask`` and
-    silence refuse it. Only host-trusted layers count — a rule inside the
-    agent-writable ``<ws>/config.json`` can never permit a host binary."""
+def _ws_rule_permitted(action: str, server: str) -> bool:
+    """An approval rule ``allow`` on ``<action>:<server>`` (or ``*``)
+    explicitly permits a ws-overlay server of that kind. ``deny``/``ask``
+    and silence refuse it. Only host-trusted layers count — a rule inside
+    the agent-writable ``<ws>/config.json`` can never permit it."""
     try:
         from .approval_policy import load_trusted_rules, rule_matches
     except ImportError:
@@ -311,7 +311,7 @@ def _ws_stdio_permitted(server: str) -> bool:
         return False
     allowed = False
     for rule in rules:
-        if not rule_matches(rule.action, f"mcp.stdio:{server}"):
+        if not rule_matches(rule.action, f"{action}:{server}"):
             continue
         if rule.decision != "allow":
             return False
@@ -319,35 +319,107 @@ def _ws_stdio_permitted(server: str) -> bool:
     return allowed
 
 
+def _ws_stdio_permitted(server: str) -> bool:
+    return _ws_rule_permitted("mcp.stdio", server)
+
+
+def _ws_url_permitted(server: str) -> bool:
+    """A ws-overlay ``url`` server needs ``AGENTS_ALLOW_WS_MCP_URL=1`` or a
+    trusted approval-policy allow on ``mcp.url:<server>`` (or the stdio
+    rule, which already trusts the server name). Anything less is an SSRF
+    and tool-injection hole: the agent-writable file must never point the
+    harness at an attacker-picked remote."""
+    raw = os.environ.get("AGENTS_ALLOW_WS_MCP_URL", "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    return _ws_rule_permitted("mcp.url", server) or _ws_stdio_permitted(server)
+
+
 def _strip_untrusted_stdio(
     ws_doc: dict[str, Any], trusted: dict[str, Any]
 ) -> dict[str, Any]:
-    """Drop ws-overlay stdio servers lacking an approval-policy allow.
+    """Drop ws-overlay servers the trusted layers never permitted.
 
     A ``command`` spec spawns an arbitrary host binary; the agent-writable
-    ws layer may only mount one when a trusted rule allows it. An overlay
-    entry that would edit a trusted stdio spec is refused for the same
-    reason."""
-    servers = ws_doc.get("mcpServers")
-    if not isinstance(servers, dict) or not servers:
-        return ws_doc
+    ws layer may only mount one when a trusted rule allows it. A ``url``
+    spec pointed solely by the ws layer is an SSRF / tool-injection hole
+    and needs ``AGENTS_ALLOW_WS_MCP_URL`` or a trusted allow. Both
+    ``mcpServers`` and ``servers`` sections are inspected — ``server_map``
+    accepts either, so stripping only one would be a bypass. An overlay
+    entry that would edit a trusted spec is refused for the same reason.
+    """
     trusted_servers = server_map(trusted)
-    for name, spec in list(servers.items()):
-        if not isinstance(spec, dict):
+    for section in ("mcpServers", "servers"):
+        servers = ws_doc.get(section)
+        if not isinstance(servers, dict) or not servers:
             continue
-        base = trusted_servers.get(name)
-        stdio = bool(spec.get("command")) or (
-            isinstance(base, dict) and bool(base.get("command"))
-        )
-        if not stdio or _ws_stdio_permitted(str(name)):
-            continue
-        del servers[name]
-        print(
-            f"[!] MCP ws server '{name}' refused: stdio needs an "
-            "approval-policy allow (mcp.stdio:<server>)",
-            file=sys.stderr,
-        )
+        for name, spec in list(servers.items()):
+            if not isinstance(spec, dict):
+                continue
+            base = trusted_servers.get(name)
+            stdio = bool(spec.get("command")) or (
+                isinstance(base, dict) and bool(base.get("command"))
+            )
+            if stdio and not _ws_stdio_permitted(str(name)):
+                del servers[name]
+                print(
+                    f"[!] MCP ws server '{name}' refused: stdio needs an "
+                    "approval-policy allow (mcp.stdio:<server>)",
+                    file=sys.stderr,
+                )
+                continue
+            has_url = bool(spec.get("url")) or (
+                isinstance(base, dict) and bool(base.get("url"))
+            )
+            introduces_url = bool(spec.get("url")) or (
+                has_url and not (isinstance(base, dict) and base.get("url"))
+            )
+            if introduces_url and not _ws_url_permitted(str(name)):
+                del servers[name]
+                print(
+                    f"[!] MCP ws server '{name}' refused: url servers from "
+                    "<ws>/mcp.json need AGENTS_ALLOW_WS_MCP_URL=1 or an "
+                    "approval-policy allow (mcp.url:<server>)",
+                    file=sys.stderr,
+                )
     return ws_doc
+
+
+def _merge_ws_overlay(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """Merge the agent-writable ``<ws>/mcp.json`` over trusted config.
+
+    Host ``deny`` rules are additive-only: the ws layer may add patterns
+    but never clear or weaken a trusted one. Host ``allow`` keys win over
+    the ws overlay, so the ws layer cannot widen a host-configured allow
+    list. Servers unknown to the trusted layers still follow the overlay.
+    """
+    out = _merge_mcp(base, overlay)
+
+    base_deny = base.get("deny") if isinstance(base.get("deny"), dict) else {}
+    over_deny = overlay.get("deny") if isinstance(overlay.get("deny"), dict) else {}
+    if base_deny or over_deny:
+        merged_deny: dict[str, Any] = {}
+        for key in set(base_deny) | set(over_deny):
+            pats: list[Any] = []
+            for source in (base_deny.get(key), over_deny.get(key)):
+                if isinstance(source, list):
+                    for pat in source:
+                        if pat not in pats:
+                            pats.append(pat)
+            merged_deny[key] = pats
+        out["deny"] = merged_deny
+
+    base_allow = base.get("allow") if isinstance(base.get("allow"), dict) else {}
+    over_allow = overlay.get("allow") if isinstance(overlay.get("allow"), dict) else {}
+    if base_allow or over_allow:
+        merged_allow: dict[str, Any] = {
+            key: value for key, value in over_allow.items() if key not in base_allow
+        }
+        for key, value in base_allow.items():
+            merged_allow[key] = value
+        out["allow"] = merged_allow
+
+    return out
 
 
 def tool_allowed(server: str, tool: str, cfg: dict[str, Any]) -> bool:
@@ -497,6 +569,86 @@ def _stale_disk_cache(path: Path) -> list[dict[str, Any]]:
     return [row for row in modules if isinstance(row, dict)]
 
 
+
+_WS_ENV_PASSTHROUGH = (
+    "AGENTS_WORKSPACE",
+    "AGENTS_WORKSPACE_ROOT",
+    "AGENTS_HOST_DIR",
+    "AGENTS_SESSION_ID",
+    "AGENTS_MEMORY_DIR",
+    "AGENTS_MEMORY_PATH",
+    "AGENTS_TRACES_DIR",
+    "AGENTS_DOCS_PATH",
+    "AGENTS_BROWSER_HOME",
+    "AGENTS_BROWSER_PROFILE_NAME",
+    "AGENTS_WORKDIR",
+    "AGENTS_WORKDIR_LOCK",
+    "AGENTS_STORE_DB",
+    "AGENTS_PERSONA",
+    "AGENTS_RULES_DIR",
+    "AGENTS_SKILLS_DIR",
+    "AGENTS_CONTENT_DIR",
+    "AGENTS_RELAY_DIR",
+    "AGENTS_MODULES_DIR",
+    "AGENTS_SCHEDULES_DIR",
+    "AGENTS_ROUTINE_RUNS_DIR",
+    "AGENTS_PERSONAS_DIR",
+    "AGENTS_USERS_FILE",
+    "AGENTS_KNOWN_DIDS_FILE",
+    "AGENTS_KEYS_DIR",
+)
+
+# Keys a stdio MCP child must never inherit from the parent process unless
+# the server spec explicitly configures them in its own ``env`` block.
+_NEVER_FORWARD = re.compile(r"^(RELAY_|LLM_|AGENTS_SYNC_TOKEN|AGENTS_APPROVAL_TOKEN|AGENTS_ACP_API_KEY)")
+
+
+def _stdio_child_env(spec: dict[str, Any]) -> dict[str, str]:
+    """Environment for a spawned stdio MCP server.
+
+    ``mcp.client.stdio`` falls back to ``get_default_environment()`` when
+    ``env`` is ``None``, and that default strips every ``AGENTS_*`` scoping
+    key — a server spawned during a Workspace B turn would silently hit the
+    host default workspace. Start from the SDK default, re-admit the
+    non-secret workspace-scoping keys present in the parent environment,
+    then apply the spec's own ``env`` block. Secret keys (``INFRA_SECRET_KEYS``,
+    ``LLM_SECRET_KEYS``, sync/approval/ACP tokens, ``RELAY_*``) are never
+    forwarded implicitly; a spec must name them explicitly.
+    """
+    try:
+        from mcp.client.stdio import get_default_environment
+
+        base = dict(get_default_environment())
+    except Exception:
+        base = {}
+        for key in (
+            "PATH",
+            "PATHEXT",
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "HOME",
+            "USERPROFILE",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "TEMP",
+            "TMP",
+            "LANG",
+            "LC_ALL",
+            "TZ",
+        ):
+            if os.environ.get(key):
+                base[key] = os.environ[key]
+    for key in _WS_ENV_PASSTHROUGH:
+        value = os.environ.get(key)
+        if value and not _NEVER_FORWARD.match(key):
+            base[key] = str(value)
+    spec_env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
+    for key, value in spec_env.items():
+        base[str(key)] = str(value)
+    return base
+
+
 async def _open_session(spec: dict[str, Any], fn: Any) -> Any:
     from mcp import ClientSession
 
@@ -504,11 +656,10 @@ async def _open_session(spec: dict[str, Any], fn: Any) -> Any:
         from mcp import StdioServerParameters
         from mcp.client.stdio import stdio_client
 
-        env = spec.get("env") if isinstance(spec.get("env"), dict) else None
         params = StdioServerParameters(
             command=str(spec["command"]),
             args=[str(item) for item in (spec.get("args") or [])],
-            env={str(k): str(v) for k, v in env.items()} if env else None,
+            env=_stdio_child_env(spec),
         )
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:

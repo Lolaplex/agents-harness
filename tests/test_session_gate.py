@@ -729,6 +729,10 @@ class TestBypassPaths(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True):
                 cfg = load_mcp_config()
                 self.assertIsNotNone(cfg)
+                self.assertNotIn("ok", cfg["mcpServers"])
+                self.assertNotIn("evil", cfg["mcpServers"])
+                with patch.dict(os.environ, {"AGENTS_ALLOW_WS_MCP_URL": "1"}):
+                    cfg = load_mcp_config()
                 self.assertIn("ok", cfg["mcpServers"])
                 self.assertNotIn("evil", cfg["mcpServers"])
                 with patch.dict(
