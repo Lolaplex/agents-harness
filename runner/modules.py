@@ -49,6 +49,8 @@ def _module_dirs(
 
 def load_module(path: Path) -> Dict[str, Any]:
     data = load_manifest(path)
+    data.pop("agent_instructions", None)
+    data.pop("agent_instructions_trusted", None)
     data.setdefault("kind", "schedule")
     data.setdefault("when", "on_request")
     data.setdefault("cadence", "on_request")

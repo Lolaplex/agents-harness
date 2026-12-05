@@ -675,17 +675,16 @@ def run_cordis_tool(
                 "query": {"type": "string", "description": "Search query or CLI argument"}
             },
         }
-        body = json.dumps(
-            {
-                "name": mod["name"],
-                "kind": mod.get("kind"),
-                "verb": mod.get("verb"),
-                "tool_name": openai_tool_name(mod),
-                "parameters": schema,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+        payload = {
+            "name": mod["name"],
+            "kind": mod.get("kind"),
+            "verb": mod.get("verb"),
+            "tool_name": openai_tool_name(mod),
+            "parameters": schema,
+        }
+        if mod.get("agent_instructions_trusted") is True and str(mod.get("agent_instructions") or "").strip():
+            payload["agent_instructions"] = str(mod.get("agent_instructions") or "").strip()
+        body = json.dumps(payload, ensure_ascii=False, indent=2)
         return _outcome(
             _visible_output(body, session_id=session),
             success=True,

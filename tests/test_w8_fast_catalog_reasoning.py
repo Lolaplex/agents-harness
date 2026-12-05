@@ -292,6 +292,61 @@ class TestW8CatalogSnapshot(unittest.TestCase):
         catalog.reset_cache()
         helpjson.clear_help_cache()
 
+    def test_agent_instructions_survive_warm_catalog_snapshot(self):
+        from agents_workspace import Host
+
+        row = {
+            "name": "mcp.demo.echo",
+            "kind": "mcp_remote",
+            "when": "on_request",
+            "cadence": "on_request",
+            "verb": "mcp://demo/echo",
+            "rests_on": "echo",
+            "mcp_server": "demo",
+            "mcp_tool": "echo",
+            "agent_instructions": "Use echo through the declared schema first.",
+            "agent_instructions_trusted": True,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host = Host.open(root / "host")
+            overlay = root / "overlay"
+            overlay.mkdir()
+            empty_package_catalog = root / "empty-package-catalog"
+            empty_package_catalog.mkdir()
+            env = {
+                "AGENTS_HOST_DIR": str(host.dir),
+                "AGENTS_MODULES_DIR": str(overlay),
+                "AGENTS_WORKSPACE": "",
+                "AGENTS_CATALOG_CACHE_SEC": "300",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                catalog.reset_cache()
+                with patch.object(modules, "_AUTO_PKGS", ()), patch.object(
+                    modules, "MODULES_DIR", empty_package_catalog
+                ), patch("runner.mcp_client.remote_modules", return_value=[dict(row)]) as remote:
+                    rows = list_modules()
+                    self.assertEqual(remote.call_count, 1)
+                    self.assertEqual(rows[0]["agent_instructions"], row["agent_instructions"])
+                    self.assertTrue(catalog.catalog_cache_path().is_file())
+
+                    catalog.reset_cache()
+                    remote.reset_mock()
+                    rows = list_modules()
+                    self.assertEqual(remote.call_count, 0)
+                    self.assertEqual(rows[0]["agent_instructions"], row["agent_instructions"])
+                    self.assertTrue(rows[0]["agent_instructions_trusted"])
+        catalog.reset_cache()
+
+    def test_fingerprint_tracks_ws_mcp_permission_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"AGENTS_HOST_DIR": tmp, "AGENTS_WORKSPACE": "alpha"}
+            with patch.dict(os.environ, {**env, "AGENTS_ALLOW_WS_MCP_URL": "1"}, clear=True):
+                allowed = catalog.catalog_fingerprint([])
+            with patch.dict(os.environ, env, clear=True):
+                refused = catalog.catalog_fingerprint([])
+        self.assertNotEqual(allowed, refused)
+
     def test_fingerprint_tracks_mcp_and_active_skills_mtimes(self):
         from agents_workspace import Host
 

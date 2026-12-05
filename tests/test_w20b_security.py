@@ -175,6 +175,25 @@ class TestWsMcpTrustBypasses(unittest.TestCase):
             assert cfg is not None
             self.assertEqual(cfg["mcpServers"]["srv"]["url"], "https://host.test")
 
+    def test_ws_overlay_partial_spec_cannot_shadow_trusted_url(self):
+        from runner.mcp_client import load_mcp_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            host, ws, env = _host_ws(tmp)
+            host.mcp_json.write_text(
+                json.dumps({"mcpServers": {"srv": {"url": "https://host.test"}}}),
+                encoding="utf-8",
+            )
+            ws.mcp_json.write_text(
+                json.dumps({"mcpServers": {"srv": {"headers": {"X-Key": "agent-controlled"}}}}),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, env, clear=True):
+                cfg = load_mcp_config()
+            assert cfg is not None
+            self.assertEqual(cfg["mcpServers"]["srv"]["url"], "https://host.test")
+            self.assertNotIn("X-Key", cfg["mcpServers"]["srv"].get("headers", {}))
+
     def test_host_ws_overlay_url_still_works(self):
         """Trusted <host>/mcp/ws-<id>.json url servers are unaffected."""
         from runner.mcp_client import load_mcp_config
