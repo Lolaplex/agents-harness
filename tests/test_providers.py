@@ -8,10 +8,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from runner.providers import (
+    PROVIDERS_DIR,
     CompletionRequest,
     OpenAICompatProvider,
     consume_sse,
+    fetch_openai_compat_models,
     get_provider,
+    list_providers,
     load_provider,
 )
 
@@ -67,8 +70,8 @@ class _FakeResponse:
         self._buf = io.BytesIO(body)
         self.headers = {"Content-Type": "application/json"}
 
-    def read(self) -> bytes:
-        return self._buf.read()
+    def read(self, size: int = -1) -> bytes:
+        return self._buf.read(size)
 
     def __enter__(self):
         return self
@@ -266,6 +269,188 @@ class TestProviderRetries(unittest.TestCase):
         res, calls, _, _ = self._run(self._prov(retries=0), [_http_error(503), "x"])
         self.assertIsInstance(res, RuntimeError)
         self.assertEqual(len(calls), 1)
+
+
+class TestFetchOpenAICompatModels(unittest.TestCase):
+    def _fetch(self, body: bytes, manifest=None, env=None):
+        seen = {}
+
+        def fake_urlopen(req, timeout=None):
+            seen["url"] = req.full_url
+            seen["method"] = req.get_method()
+            seen["authorization"] = req.get_header("Authorization")
+            seen["timeout"] = timeout
+            return _FakeResponse(body)
+
+        merged_env = {"AGENTS_SECRETS_ORDER": "env-first"}
+        merged_env.update(env or {})
+        with patch.dict(os.environ, merged_env, clear=False), \
+                patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            result = fetch_openai_compat_models(
+                manifest or {"name": "models.prov", "url": "https://api.example/v1"},
+                timeout=3,
+            )
+        return result, seen
+
+    def test_strips_chat_completions_and_sends_bearer(self):
+        body = json.dumps({"data": [{"id": "model-a"}]}).encode("utf-8")
+        result, seen = self._fetch(
+            body,
+            {
+                "name": "models.prov",
+                "url": "https://api.example/v1/chat/completions",
+                "key_env": "W25_MODELS_KEY",
+            },
+            {"W25_MODELS_KEY": "w25-secret"},
+        )
+        self.assertEqual(result, ["model-a"])
+        self.assertEqual(seen["url"], "https://api.example/v1/models")
+        self.assertEqual(seen["method"], "GET")
+        self.assertEqual(seen["authorization"], "Bearer w25-secret")
+        self.assertEqual(seen["timeout"], 3)
+
+    def test_url_env_overrides_manifest_url(self):
+        body = json.dumps({"data": [{"id": "model-a"}]}).encode("utf-8")
+        result, seen = self._fetch(
+            body,
+            {
+                "name": "models.prov",
+                "url": "https://manifest.example/v1",
+                "url_env": "W25_MODELS_URL",
+                "key_env": "W25_MODELS_KEY",
+            },
+            {"W25_MODELS_URL": "https://override.example/v1/"},
+        )
+        self.assertEqual(result, ["model-a"])
+        self.assertEqual(seen["url"], "https://override.example/v1/models")
+
+    def test_generic_llm_key_fallback_when_manifest_has_no_key_env(self):
+        body = json.dumps({"data": [{"id": "model-a"}]}).encode("utf-8")
+        _, seen = self._fetch(body, env={"LLM_API_KEY": "generic-secret"})
+        self.assertEqual(seen["authorization"], "Bearer generic-secret")
+
+    def test_dedupe_preserves_endpoint_order(self):
+        body = json.dumps({"data": [
+            {"id": "alpha"}, {"id": "beta"}, {"id": "alpha"},
+            {"id": "gamma"}, {"id": "beta"},
+        ]}).encode("utf-8")
+        result, _ = self._fetch(body)
+        self.assertEqual(result, ["alpha", "beta", "gamma"])
+
+    def test_model_count_cap(self):
+        body = json.dumps({
+            "data": [{"id": f"model-{i}"} for i in range(1005)]
+        }).encode("utf-8")
+        result, _ = self._fetch(body)
+        self.assertEqual(len(result), 1000)
+        self.assertEqual(result[0], "model-0")
+        self.assertEqual(result[-1], "model-999")
+
+    def test_response_size_cap(self):
+        body = b"x" * (4 * 1024 * 1024 + 1)
+        with patch.dict(os.environ, {"AGENTS_SECRETS_ORDER": "env-first"}, clear=False), \
+                patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
+            with self.assertRaisesRegex(RuntimeError, "4 MiB"):
+                fetch_openai_compat_models({"url": "https://api.example/v1"})
+
+    def test_rejects_non_openai_shapes(self):
+        payloads = [
+            {},
+            [],
+            {"models": [{"id": "model-a"}]},
+            {"data": {}},
+            {"data": ["model-a"]},
+            {"data": [{"name": "model-a"}]},
+            {"data": [{"id": 7}]},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload), \
+                    patch.dict(os.environ, {"AGENTS_SECRETS_ORDER": "env-first"}, clear=False), \
+                    patch("urllib.request.urlopen", return_value=_FakeResponse(json.dumps(payload).encode("utf-8"))):
+                with self.assertRaisesRegex(RuntimeError, "OpenAI shape"):
+                    fetch_openai_compat_models({"url": "https://api.example/v1"})
+
+    def test_invalid_json_fails_loud(self):
+        with patch.dict(os.environ, {"AGENTS_SECRETS_ORDER": "env-first"}, clear=False), \
+                patch("urllib.request.urlopen", return_value=_FakeResponse(b"not-json")):
+            with self.assertRaisesRegex(RuntimeError, "valid JSON"):
+                fetch_openai_compat_models({"url": "https://api.example/v1"})
+
+    def test_errors_do_not_leak_secret(self):
+        import email.message
+        import urllib.error
+
+        secret = "w25-secret-do-not-leak"
+        hdrs = email.message.Message()
+        err = urllib.error.HTTPError(
+            "https://api.example/v1/models", 500, "err", hdrs,
+            io.BytesIO(json.dumps({"error": secret}).encode("utf-8")))
+        env = {"AGENTS_SECRETS_ORDER": "env-first", "W25_MODELS_KEY": secret}
+        manifest = {
+            "url": "https://api.example/v1",
+            "key_env": "W25_MODELS_KEY",
+        }
+        with patch.dict(os.environ, env, clear=False), \
+                patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(RuntimeError) as caught:
+                fetch_openai_compat_models(manifest)
+        self.assertNotIn(secret, str(caught.exception))
+        self.assertNotIn(secret, str(caught.exception.__cause__))
+
+        with patch.dict(os.environ, env, clear=False), \
+                patch("urllib.request.urlopen", return_value=_FakeResponse(secret.encode("utf-8"))):
+            with self.assertRaises(RuntimeError) as caught:
+                fetch_openai_compat_models(manifest)
+        self.assertNotIn(secret, str(caught.exception))
+
+
+class TestFirstClassProviderManifests(unittest.TestCase):
+    def test_registry_manifests_load_and_preserve_schema_fields(self):
+        rows = list_providers(PROVIDERS_DIR)
+        by_name = {str(row["name"]): row for row in rows}
+        expected = {
+            "openrouter": (
+                "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", True,
+                "OPENROUTER_BASE_URL", "OPENROUTER_MODEL", "OpenRouter"),
+            "openai": (
+                "https://api.openai.com/v1", "OPENAI_API_KEY", True,
+                "OPENAI_BASE_URL", "OPENAI_MODEL", "OpenAI"),
+            "gemini": (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "GEMINI_API_KEY", True, "GEMINI_BASE_URL", "GEMINI_MODEL",
+                "Google Gemini"),
+            "lmstudio": (
+                "http://127.0.0.1:1234/v1", "LMSTUDIO_API_KEY", False,
+                "LMSTUDIO_BASE_URL", "LMSTUDIO_MODEL", "LM Studio"),
+            "ollama": (
+                "http://127.0.0.1:11434/v1", "OLLAMA_API_KEY", False,
+                "OLLAMA_BASE_URL", "OLLAMA_MODEL", "Ollama"),
+        }
+        for name, (url, key_env, key_required, url_env, model_env, label) in expected.items():
+            with self.subTest(name=name):
+                self.assertIn(name, by_name)
+                row = by_name[name]
+                self.assertEqual(row["kind"], "openai_compat")
+                self.assertEqual(row["verb"], "chat.completions")
+                self.assertEqual(row["url"], url)
+                self.assertEqual(row["key_env"], key_env)
+                self.assertEqual(row["key_required"], key_required)
+                self.assertEqual(row["url_env"], url_env)
+                self.assertEqual(row["model_env"], model_env)
+                self.assertEqual(row["label"], label)
+                self.assertIs(row["auto_discover"], True)
+                self.assertEqual(row["first_byte_sec"], 90)
+                self.assertEqual(row["idle_sec"], 20)
+
+    def test_openai_default_legacy_env_shim_unchanged(self):
+        rows = list_providers(PROVIDERS_DIR)
+        legacy = next(row for row in rows if row["name"] == "openai.default")
+        self.assertEqual(legacy["url_env"], "LLM_BASE_URL")
+        self.assertEqual(legacy["key_env"], "LLM_API_KEY")
+        self.assertEqual(legacy["model_env"], "LLM_MODEL")
+        self.assertNotIn("url", legacy)
+        self.assertNotIn("auto_discover", legacy)
+        self.assertNotIn("key_required", legacy)
 
 
 if __name__ == "__main__":

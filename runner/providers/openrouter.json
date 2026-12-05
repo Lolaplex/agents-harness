@@ -1,0 +1,18 @@
+{
+  "name": "openrouter",
+  "kind": "openai_compat",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "chat.completions",
+  "rests_on": "OpenRouter OpenAI-compatible chat completions; streams. idle_sec is token silence, not a generation cap.",
+  "expected_exit": 0,
+  "first_byte_sec": 90,
+  "idle_sec": 20,
+  "label": "OpenRouter",
+  "url": "https://openrouter.ai/api/v1",
+  "url_env": "OPENROUTER_BASE_URL",
+  "key_env": "OPENROUTER_API_KEY",
+  "key_required": true,
+  "model_env": "OPENROUTER_MODEL",
+  "auto_discover": true
+}
