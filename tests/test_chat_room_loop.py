@@ -415,6 +415,30 @@ class TestChatRoomLoop(unittest.TestCase):
         self.assertEqual(len(reactions), 5)
         self.assertEqual([r["emoji"] for r in reactions], [f"e{i}" for i in range(5)])
 
+    def test_ambient_flag_adds_silence_protocol_to_system(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, _env(root), clear=True):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = loop_main(
+                        [
+                            "--channel", "discord",
+                            "--user", "111",
+                            "--new-session",
+                            "--conversation", "discord:g1:c1",
+                            "--room-mode",
+                            "--ambient",
+                            "--message", "casual chatter",
+                            "--assemble-only",
+                        ]
+                    )
+            self.assertEqual(rc, 0, err.getvalue())
+            payload = json.loads(out.getvalue())
+            system = next(m["content"] for m in payload["messages"] if m["role"] == "system")
+            self.assertIn("agents-silence", system)
+            self.assertIn("not a direct prompt", system)
+
     def test_approval_command_substitutes_host_chat_target(self):
         with patch.dict(
             os.environ,
