@@ -206,6 +206,10 @@ FAST_TIER_NOTE = (
     "conversation or greetings, reply directly in 1-2 sentences without calling tools.\n"
     "If a task truly requires action, call list_catalog first, then load_schema, then call_job."
 )
+AMBIENT_NOTE = (
+    "This is ambient room chatter, not a direct prompt to you. Respond only if you have "
+    "something genuinely worth adding; otherwise reply with exactly <agents-silence/> and nothing else.\n"
+)
 EXPRESSIVE_REACTION_NOTE = (
     "In chat rooms you may acknowledge with a platform reaction instead of text. "
     "To do so, include one machine-readable block "
@@ -506,6 +510,7 @@ def _augment_system(
     turn_tier: str = "agent",
     allow_reactions: bool = False,
     room_mode: bool = False,
+    ambient: bool = False,
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
     chunks.append(FENCE_SYSTEM_NOTE)
@@ -515,6 +520,8 @@ def _augment_system(
     chunks.append(GROUNDING_NOTE)
     if allow_reactions:
         chunks.append(EXPRESSIVE_REACTION_NOTE)
+    if ambient:
+        chunks.append(AMBIENT_NOTE)
     if not room_mode:
         rules = memory_rules_prompt_block(project, workspace=workspace)
         if rules:
@@ -932,6 +939,7 @@ def build_payload(
     room_mode: bool = False,
     speaker_label: str = "",
     allow_reactions: bool = False,
+    ambient: bool = False,
 ) -> list[dict[str, Any]]:
     """system (cached) → history → clock → new user turn.
 
@@ -945,6 +953,7 @@ def build_payload(
         turn_tier=turn_tier,
         allow_reactions=allow_reactions,
         room_mode=room_mode,
+        ambient=ambient,
     )
     user_content = render_user_content(user_message, attachments, vision=vision)
     if room_mode and speaker_label and user_content:
@@ -1300,6 +1309,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     parser.add_argument("--actor-json", default="", dest="actor_json", help="JSON object with sender kind/provider/subject/username/display_name/server_nick")
     parser.add_argument("--platform-message-id", default="", dest="platform_message_id", help="Inbound platform message id that triggered this turn")
     parser.add_argument("--room-mode", action="store_true", dest="room_mode", help="Multi-user room privacy/attribution mode (also AGENTS_ROOM_MODE=1)")
+    parser.add_argument("--ambient", action="store_true", help="Ambient room turn: respond only if worth adding, else emit <agents-silence/>")
     parser.add_argument("--new-session", action="store_true", help="Start a new thread for this user")
     parser.add_argument("--project", default="", help="Current project for runtime_context")
     parser.add_argument(
@@ -1609,6 +1619,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         room_mode=room_mode,
         speaker_label=speaker_label,
         allow_reactions=bool(args.conversation or args.chat_target),
+        ambient=bool(getattr(args, "ambient", False)),
     )
     if args.assemble_only or not args.complete:
         print(
