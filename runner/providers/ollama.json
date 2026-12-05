@@ -1,0 +1,18 @@
+{
+  "name": "ollama",
+  "kind": "openai_compat",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "chat.completions",
+  "rests_on": "Ollama local OpenAI-compatible chat completions; streams. idle_sec is token silence, not a generation cap.",
+  "expected_exit": 0,
+  "first_byte_sec": 90,
+  "idle_sec": 20,
+  "label": "Ollama",
+  "url": "http://127.0.0.1:11434/v1",
+  "url_env": "OLLAMA_BASE_URL",
+  "key_env": "OLLAMA_API_KEY",
+  "key_required": false,
+  "model_env": "OLLAMA_MODEL",
+  "auto_discover": true
+}

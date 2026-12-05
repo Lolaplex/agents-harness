@@ -1,0 +1,18 @@
+{
+  "name": "gemini",
+  "kind": "openai_compat",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "chat.completions",
+  "rests_on": "Google Gemini OpenAI-compatible chat completions; streams. idle_sec is token silence, not a generation cap.",
+  "expected_exit": 0,
+  "first_byte_sec": 90,
+  "idle_sec": 20,
+  "label": "Google Gemini",
+  "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "url_env": "GEMINI_BASE_URL",
+  "key_env": "GEMINI_API_KEY",
+  "key_required": true,
+  "model_env": "GEMINI_MODEL",
+  "auto_discover": true
+}

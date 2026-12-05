@@ -556,6 +556,72 @@ def _reasoning_capability_error(text: str) -> bool:
     )
 
 
+MODELS_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
+MODELS_MAX_COUNT = 1000
+
+
+def fetch_openai_compat_models(manifest: dict[str, Any], timeout: float = 8) -> list[str]:
+    """Fetch model ids from an OpenAI-compatible ``GET /models`` endpoint.
+
+    URL and key resolution mirror ``OpenAICompatProvider.complete()``: the
+    provider-specific URL env var wins over the manifest URL, and the provider
+    key env var (or the generic fallback when none is named) resolves through
+    the host secret machinery. Errors deliberately carry status/shape detail
+    only, never response bodies or credentials.
+    """
+    base_url = (
+        os.environ.get(manifest.get("url_env") or "LLM_BASE_URL", "")
+        or str(manifest.get("url") or "")
+    ).rstrip("/")
+    if not base_url:
+        raise RuntimeError("provider base URL required (url env or manifest url)")
+    url = f"{_canonical_base_url(base_url)}/models"
+    key = resolve_secret(manifest.get("key_env") or "LLM_API_KEY") or str(
+        manifest.get("api_key") or ""
+    )
+    headers = {}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    http_req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(http_req, timeout=timeout) as resp:
+            chunks = bytearray()
+            while len(chunks) <= MODELS_RESPONSE_MAX_BYTES:
+                chunk = resp.read(min(65536, MODELS_RESPONSE_MAX_BYTES + 1 - len(chunks)))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+            body = bytes(chunks)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"provider models request failed with HTTP {e.code}") from e
+    except (TimeoutError, urllib.error.URLError) as e:
+        raise RuntimeError("provider models request failed") from e
+    if len(body) > MODELS_RESPONSE_MAX_BYTES:
+        raise RuntimeError("provider models response exceeds 4 MiB cap")
+    try:
+        data = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise RuntimeError("provider models response is not valid JSON") from e
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise RuntimeError("provider models response is not OpenAI shape: missing data list")
+    models: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        model_id = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(model_id, str):
+            raise RuntimeError(
+                "provider models response is not OpenAI shape: data entries require string id"
+            )
+        if model_id in seen:
+            continue
+        seen.add(model_id)
+        models.append(model_id)
+        if len(models) >= MODELS_MAX_COUNT:
+            break
+    return models
+
+
 class OpenAICompatProvider:
     kind = "openai_compat"
 
