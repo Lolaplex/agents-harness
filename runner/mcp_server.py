@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 
-from mcp.server.fastmcp import FastMCP
+try:
+    # Zero-dep stdlib shim (wave-24): preferred when agents-workspace>=0.3 is present.
+    from agents_workspace.mcpserve import MCPServer as FastMCP
+except ImportError:  # pragma: no cover - legacy fallback
+    from mcp.server.fastmcp import FastMCP
 
 from .approval import gate_module
 from .executor import execute_job, list_schedules, present_job_result
