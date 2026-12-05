@@ -16,9 +16,10 @@ cross-turn MCP session. Tool *schemas* are cached in memory and in
 ``<host>/cache/mcp-tools-cache.json`` (TTL ``AGENTS_MCP_CACHE_SEC``, default 300s;
 ``0`` refreshes every list). Each ``call_job`` opens a short-lived session,
 initializes, calls one tool, and closes it. Stdio and streamable HTTP are
-supported. SSE is used when ``transport`` is ``sse`` or the URL path ends with
-``/sse``. The ``mcp`` SDK is the optional ``agents-harness[mcp]`` extra; the
-executor stays stdlib.
+served by the stdlib wire client below — no SDK needed. SSE (legacy
+transport, ``transport`` = ``sse`` or a ``/sse`` URL) still uses the optional
+``agents-harness[mcp]`` SDK extra when installed and fails loud otherwise.
+The executor stays stdlib.
 
 Catalog names are ``mcp.<server>.<tool>`` with kind ``mcp_remote``. Side
 effects follow ``side_effects``, then ``mutates``, then ``readOnlyHint``.
@@ -32,9 +33,14 @@ import asyncio
 import fnmatch
 import json
 import os
+import queue
 import re
+import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -649,10 +655,280 @@ def _stdio_child_env(spec: dict[str, Any]) -> dict[str, str]:
     return base
 
 
+# -- stdlib wire sessions ----------------------------------------------------
+#
+# One short-lived session = initialize handshake, a few request/response
+# pairs, close. Both wires expose the same three methods: request(),
+# notify(), close(). The framing helpers come from agents_workspace.mcpserve
+# (the suite's own stdlib MCP implementation) — no duplicated wire logic.
+
+_PROTOCOL_VERSION = "2024-11-05"
+_CLIENT_INFO = {"name": "agents-harness", "version": "stdlib-wire"}
+
+
+def _wire_primitives():
+    try:
+        from agents_workspace.mcpserve import encode_message, read_message
+
+        return encode_message, read_message
+    except ImportError as exc:  # agents-workspace < 0.3 — pre-shim release
+        raise RuntimeError(
+            "agents_workspace.mcpserve missing; upgrade agents-workspace>=0.3.0 "
+            "or install the 'agents-harness[mcp]' extra"
+        ) from exc
+
+
+class _WireError(RuntimeError):
+    pass
+
+
+class _StdioWire:
+    """newline-framed JSON-RPC over a spawned server process. A daemon reader
+    thread parses frames off stdout into a queue so request() can wait with a
+    real timeout on every platform (select() does not work on Windows pipes)."""
+
+    def __init__(self, spec: dict[str, Any]) -> None:
+        encode_message, read_message = _wire_primitives()
+        self._encode = encode_message
+        self._read = read_message
+        argv = [str(spec["command"])] + [str(item) for item in (spec.get("args") or [])]
+        try:
+            self._proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=_stdio_child_env(spec),
+            )
+        except OSError as exc:
+            raise _WireError(f"stdio spawn failed: {exc}") from exc
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._ids = 0
+        self._reader = threading.Thread(target=self._pump, daemon=True, name="mcp-stdio-reader")
+        self._reader.start()
+
+    def _pump(self) -> None:
+        assert self._proc.stdout is not None
+        while True:
+            try:
+                message = self._read(self._proc.stdout)
+            except Exception:
+                message = None
+            self._queue.put(message)
+            if message is None:
+                return
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        assert self._proc.stdin is not None
+        try:
+            self._proc.stdin.write(self._encode(payload))
+            self._proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise _WireError(f"stdio write failed: {exc}") from exc
+
+    def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        self._send(payload)
+
+    def request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        self._ids += 1
+        msg_id = self._ids
+        self._send({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _WireError(f"stdio timeout waiting for '{method}' ({timeout:.0f}s)")
+            try:
+                message = self._queue.get(timeout=remaining)
+            except queue.Empty:
+                raise _WireError(f"stdio timeout waiting for '{method}' ({timeout:.0f}s)")
+            if message is None:
+                rc = self._proc.poll()
+                raise _WireError(f"stdio server exited (rc={rc}) during '{method}'")
+            if not isinstance(message, dict) or message.get("id") != msg_id:
+                continue  # server notification or stray frame — not our response
+            if isinstance(message.get("error"), dict):
+                err = message["error"]
+                raise _WireError(f"{method} failed: {err.get('message') or err}")
+            result = message.get("result")
+            return result if isinstance(result, dict) else {}
+
+    def close(self) -> None:
+        try:
+            if self._proc.stdin:
+                self._proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self._proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+
+
+class _HttpWire:
+    """Streamable-HTTP MCP transport over urllib: one POST per message,
+    JSON or SSE-framed response bodies, Mcp-Session-Id negotiation."""
+
+    def __init__(self, url: str, headers: dict[str, str] | None) -> None:
+        self._url = url
+        self._headers = dict(headers or {})
+        self._session_id: str | None = None
+        self._ids = 0
+
+    def _post(self, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any] | None]:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self._headers,
+        }
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        req = urllib.request.Request(self._url, data=body, headers=headers, method="POST")
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                pass
+            raise _WireError(f"HTTP {exc.code} from MCP server: {detail or exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise _WireError(f"MCP server unreachable: {exc.reason}") from exc
+        with resp:
+            session_header = resp.headers.get("Mcp-Session-Id")
+            if session_header:
+                self._session_id = session_header
+            status = getattr(resp, "status", 200)
+            if status == 202:
+                return status, None
+            raw = resp.read()
+        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype == "text/event-stream":
+            return status, self._parse_sse(raw)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise _WireError(f"undecodable MCP HTTP response ({ctype or 'no content-type'})") from exc
+        return status, parsed if isinstance(parsed, dict) else None
+
+    @staticmethod
+    def _parse_sse(raw: bytes) -> dict[str, Any] | None:
+        """First complete JSON-RPC message out of an SSE body (data: lines,
+        blank-line event separators, multi-line data concatenation)."""
+        data_lines: list[str] = []
+        for line in raw.decode("utf-8", "replace").splitlines():
+            if line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+                continue
+            if not line.strip() and data_lines:
+                try:
+                    parsed = json.loads("".join(data_lines))
+                except json.JSONDecodeError:
+                    data_lines = []
+                    continue
+                if isinstance(parsed, dict):
+                    return parsed
+                data_lines = []
+        if data_lines:
+            try:
+                parsed = json.loads("".join(data_lines))
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+        return None
+
+    def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        try:
+            self._post(payload, timeout=10.0)
+        except _WireError:
+            pass  # initialized-notification delivery is best-effort per spec
+
+    def request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        self._ids += 1
+        msg_id = self._ids
+        _status, message = self._post(
+            {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}, timeout=timeout
+        )
+        if message is None:
+            raise _WireError(f"no MCP response body for '{method}'")
+        if isinstance(message.get("error"), dict):
+            err = message["error"]
+            raise _WireError(f"{method} failed: {err.get('message') or err}")
+        result = message.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def close(self) -> None:
+        pass  # stateless HTTP — nothing to tear down
+
+
+def _open_wire(spec: dict[str, Any]) -> Any:
+    """Stdlib session for stdio + streamable-http. Raises _WireError for the
+    legacy SSE transport so the caller can decide on the SDK fallback."""
+    if spec.get("command"):
+        return _StdioWire(spec)
+    url = str(spec.get("url") or "").strip()
+    if not url:
+        raise RuntimeError("MCP server needs command or url")
+    transport = str(spec.get("transport") or "").strip().lower()
+    if transport == "sse" or url.rstrip("/").endswith("/sse"):
+        raise _WireError("legacy SSE transport")
+    headers = spec.get("headers") if isinstance(spec.get("headers"), dict) else None
+    header_map = {str(k): str(v) for k, v in headers.items()} if headers else None
+    return _HttpWire(url, header_map)
+
+
+def _wire_session(spec: dict[str, Any], fn: Any) -> Any:
+    """Synchronous session over the stdlib wire: initialize handshake, run
+    fn(session), close. `session` exposes list_tools()/call_tool() returning
+    plain dicts."""
+    wire = _open_wire(spec)
+    timeout = _connect_timeout()
+
+    class _Session:
+        def list_tools(self) -> list[dict[str, Any]]:
+            result = wire.request("tools/list", {}, timeout)
+            tools = result.get("tools")
+            return [t for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
+
+        def call_tool(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            return wire.request("tools/call", {"name": tool, "arguments": arguments}, timeout)
+
+    try:
+        wire.request(
+            "initialize",
+            {
+                "protocolVersion": _PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": dict(_CLIENT_INFO),
+            },
+            timeout,
+        )
+        wire.notify("notifications/initialized")
+        return fn(_Session())
+    finally:
+        wire.close()
+
+
 async def _open_session(spec: dict[str, Any], fn: Any) -> Any:
+    """Legacy SSE transport via the optional mcp SDK. Stdio and streamable
+    HTTP never reach this — they are served by the stdlib wire."""
     from mcp import ClientSession
 
-    if spec.get("command"):
+    url = str(spec.get("url") or "").strip()
+    headers = spec.get("headers") if isinstance(spec.get("headers"), dict) else None
+    header_map = {str(k): str(v) for k, v in headers.items()} if headers else None
+    if spec.get("command") or not url:
+        # SDK fallback for stdio only when the stdlib wire itself is broken;
+        # kept for one release as an escape hatch via AGENTS_MCP_FORCE_SDK=1.
         from mcp import StdioServerParameters
         from mcp.client.stdio import stdio_client
 
@@ -666,30 +942,73 @@ async def _open_session(spec: dict[str, Any], fn: Any) -> Any:
                 await session.initialize()
                 return await fn(session)
 
-    url = str(spec.get("url") or "").strip()
-    if not url:
-        raise RuntimeError("MCP server needs command or url")
-    headers = spec.get("headers") if isinstance(spec.get("headers"), dict) else None
-    header_map = {str(k): str(v) for k, v in headers.items()} if headers else None
-    transport = str(spec.get("transport") or "").strip().lower()
-    if transport == "sse" or url.rstrip("/").endswith("/sse"):
-        from mcp.client.sse import sse_client
+    from mcp.client.sse import sse_client
 
-        async with sse_client(url, headers=header_map) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                return await fn(session)
-
-    from mcp.client.streamable_http import streamablehttp_client
-
-    async with streamablehttp_client(url, headers=header_map) as streams:
-        read, write = streams[0], streams[1]
+    async with sse_client(url, headers=header_map) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
             return await fn(session)
 
 
+def _force_sdk() -> bool:
+    return os.environ.get("AGENTS_MCP_FORCE_SDK", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_sse(spec: dict[str, Any]) -> bool:
+    if spec.get("command"):
+        return False
+    url = str(spec.get("url") or "").strip()
+    transport = str(spec.get("transport") or "").strip().lower()
+    return transport == "sse" or url.rstrip("/").endswith("/sse")
+
+
+def _sdk_available() -> bool:
+    try:
+        import mcp  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+def _run_session(spec: dict[str, Any], fn_sync: Any, fn_async: Any) -> Any:
+    """Dispatch one short-lived session. Stdlib wire for stdio/streamable-http;
+    the legacy SSE transport and the explicit escape hatch go through the SDK."""
+    use_sdk = _force_sdk() or _is_sse(spec)
+    if use_sdk and _sdk_available():
+        return asyncio.run(_open_session(spec, fn_async))
+    if use_sdk and _is_sse(spec):
+        raise RuntimeError(
+            "legacy SSE MCP transport needs the 'agents-harness[mcp]' extra; "
+            "prefer a streamable-http endpoint"
+        )
+    if use_sdk:
+        # AGENTS_MCP_FORCE_SDK=1 without the SDK installed: fall through to
+        # the stdlib wire rather than dying — loud, not silent.
+        print("[!] AGENTS_MCP_FORCE_SDK set but mcp SDK missing; using stdlib wire", file=sys.stderr)
+    return _wire_session(spec, fn_sync)
+
+
 def _tool_dict(tool: Any) -> dict[str, Any]:
+    if isinstance(tool, dict):
+        # stdlib wire path: plain JSON dicts straight off the wire
+        schema = tool.get("inputSchema") if isinstance(tool.get("inputSchema"), dict) else {
+            "type": "object", "properties": {},
+        }
+        annotations = tool.get("annotations") if isinstance(tool.get("annotations"), dict) else None
+        row = {
+            "name": str(tool.get("name") or ""),
+            "description": str(tool.get("description") or ""),
+            "inputSchema": schema,
+            "readOnlyHint": bool((annotations or {}).get("readOnlyHint") or tool.get("readOnlyHint")),
+        }
+        if tool.get("side_effects") not in (None, ""):
+            row["side_effects"] = tool.get("side_effects")
+        if "mutates" in tool:
+            row["mutates"] = tool.get("mutates")
+        if annotations is not None:
+            row["annotations"] = annotations
+        return row
     ann = getattr(tool, "annotations", None)
     read_only = bool(getattr(ann, "readOnlyHint", False)) if ann is not None else False
     schema = getattr(tool, "inputSchema", None)
@@ -722,20 +1041,23 @@ def _tool_dict(tool: Any) -> dict[str, Any]:
     return row
 
 
-async def _list_server_tools(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    async def _list(session: Any) -> list[dict[str, Any]]:
+def _list_server_tools(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    def _list_sync(session: Any) -> list[dict[str, Any]]:
+        return [_tool_dict(tool) for tool in session.list_tools()]
+
+    async def _list_async(session: Any) -> list[dict[str, Any]]:
         listed = await session.list_tools()
         return [_tool_dict(tool) for tool in (getattr(listed, "tools", None) or [])]
 
-    return await asyncio.wait_for(_open_session(spec, _list), timeout=_connect_timeout())
+    return _run_session(spec, _list_sync, _list_async)
 
 
-async def _discover(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+def _discover(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     used: set[str] = set()
     for name, spec in server_map(cfg).items():
         try:
-            tools = await _list_server_tools(spec)
+            tools = _list_server_tools(spec)
         except Exception as exc:
             print(f"[!] MCP server '{name}' list failed: {exc}", file=sys.stderr)
             continue
@@ -745,13 +1067,9 @@ async def _discover(cfg: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def discover_modules(cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    try:
-        import mcp  # noqa: F401
-    except ImportError as exc:
-        raise RuntimeError(
-            "mcp SDK not installed; pip install 'agents-harness[mcp]'"
-        ) from exc
-    return asyncio.run(_discover(cfg))
+    """Catalog rows for every configured server. Stdlib wire for stdio and
+    streamable-http — the mcp SDK extra is only needed for legacy SSE."""
+    return _discover(cfg)
 
 
 def _cache_key_for(paths: list[Path]) -> str:
@@ -805,8 +1123,14 @@ class RemoteToolError(str):
 
 
 def _content_text(result: Any) -> str:
+    if isinstance(result, dict):
+        blocks = result.get("content")
+        is_error = bool(result.get("isError"))
+    else:
+        blocks = getattr(result, "content", None)
+        is_error = bool(getattr(result, "isError", False))
     chunks: list[str] = []
-    for block in getattr(result, "content", None) or []:
+    for block in blocks or []:
         text = getattr(block, "text", None)
         if text:
             chunks.append(str(text))
@@ -816,21 +1140,25 @@ def _content_text(result: Any) -> str:
             continue
         chunks.append(str(block))
     body = "\n".join(chunks).strip()
-    if getattr(result, "isError", False):
+    if is_error:
         return RemoteToolError("MCP error: " + (body or "tool failed"))
     return body
 
 
-async def _call(spec: dict[str, Any], tool: str, arguments: dict[str, Any]) -> str:
-    async def _invoke(session: Any) -> str:
+def _call(spec: dict[str, Any], tool: str, arguments: dict[str, Any]) -> str:
+    def _invoke_sync(session: Any) -> str:
+        return _content_text(session.call_tool(tool, arguments))
+
+    async def _invoke_async(session: Any) -> str:
         result = await session.call_tool(tool, arguments)
         return _content_text(result)
 
-    return await asyncio.wait_for(_open_session(spec, _invoke), timeout=_connect_timeout())
+    return _run_session(spec, _invoke_sync, _invoke_async)
 
 
 def call_remote(server: str, tool: str, arguments: dict[str, Any] | None = None) -> str:
-    """One short-lived MCP session. Raises RuntimeError when the SDK or server is missing."""
+    """One short-lived MCP session. Stdlib wire for stdio/streamable-http —
+    the mcp SDK extra is only needed for the legacy SSE transport."""
     cfg = load_mcp_config()
     if cfg is None:
         raise RuntimeError(f"no MCP config at {mcp_config_path()}")
@@ -839,14 +1167,8 @@ def call_remote(server: str, tool: str, arguments: dict[str, Any] | None = None)
         raise RuntimeError(f"MCP server '{server}' is not configured")
     if not tool_allowed(server, tool, cfg):
         raise RuntimeError(f"MCP tool '{server}/{tool}' is not allowed")
-    try:
-        import mcp  # noqa: F401
-    except ImportError as exc:
-        raise RuntimeError(
-            "mcp SDK not installed; pip install 'agents-harness[mcp]'"
-        ) from exc
     payload = arguments if isinstance(arguments, dict) else {}
-    return asyncio.run(_call(spec, tool, payload))
+    return _call(spec, tool, payload)
 
 
 def reset_cache() -> None:
