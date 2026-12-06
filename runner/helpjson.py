@@ -22,16 +22,31 @@ This module does not import agents-terminal or any other tool package.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from typing import Any
 
 READ_ONLY = "read-only"
 MUTATING = "mutating"
+AGENT_INSTRUCTIONS_MAX_CHARS = 4000
 
 _HELP_CACHE: dict[str, dict[str, Any] | None] = {}
 _HELP_TIMEOUT_SEC = 3.0
 _HELP_STDOUT_MAX = 1_000_000
 _META_KEYS = ("command", "command_name", "subcommand", "cmd", "name", "argv", "arguments")
+_INSTRUCTION_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_INSTRUCTION_CLIP_MARKER = "\n[agent instructions clipped]"
+
+
+def clean_agent_instructions(value: Any) -> str:
+    """Normalize and bound one plugin-declared instruction string."""
+    if not isinstance(value, str):
+        return ""
+    text = _INSTRUCTION_CONTROL.sub("", value.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    if len(text) > AGENT_INSTRUCTIONS_MAX_CHARS:
+        budget = max(0, AGENT_INSTRUCTIONS_MAX_CHARS - len(_INSTRUCTION_CLIP_MARKER))
+        text = text[:budget].rstrip() + _INSTRUCTION_CLIP_MARKER
+    return text
 
 
 def clear_help_cache() -> None:
@@ -362,11 +377,18 @@ def load_help_json(verb: str) -> dict[str, Any] | None:
     return doc
 
 
-def with_discovered_commands(mod: dict[str, Any]) -> dict[str, Any]:
+def with_discovered_commands(
+    mod: dict[str, Any],
+    *,
+    instructions_trusted: bool = False,
+) -> dict[str, Any]:
     """Copy ``mod`` with ``commands`` filled in when the manifest asks for help-json.
 
     Embedded ``commands`` win and no process is started. Any fetch failure
     leaves the module unchanged (callers keep ``mutates`` and the other flags).
+    ``agent_instructions`` promote only when the caller explicitly marks the
+    manifest/package source as trusted; workspace module JSON cannot self-claim
+    prompt trust through a help-json document.
     """
     if isinstance(mod.get("commands"), dict) and (
         mod.get("commands") or mod.get("_commands_resolved")
@@ -382,4 +404,9 @@ def with_discovered_commands(mod: dict[str, Any]) -> dict[str, Any]:
     merged["commands"] = doc.get("commands")
     if isinstance(doc.get("classification"), dict):
         merged["classification"] = doc["classification"]
+    if instructions_trusted:
+        instructions = clean_agent_instructions(doc.get("agent_instructions"))
+        if instructions:
+            merged["agent_instructions"] = instructions
+            merged["agent_instructions_trusted"] = True
     return merged

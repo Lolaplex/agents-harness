@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 DEFAULT_TTL_SEC = 300.0
 _CACHE_MEM: dict[str, Any] = {"key": None, "fetched_at": 0.0, "modules": []}
 

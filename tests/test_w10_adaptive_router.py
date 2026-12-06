@@ -457,6 +457,8 @@ class TestProgressiveDisclosure(unittest.TestCase):
         self.assertIn("mcp.memory.search", all_out)
         self.assertIn("mcp.agents-browser.browser_open", all_out)
         self.assertIn("mcp.agents-browser.browser_open", query_out)
+        self.assertIn("instructions=yes", query_out)
+        self.assertNotIn("Use browser_search for research before browser_open.", all_out)
         self.assertNotIn("mcp.memory.search", query_out)
 
         with patch("runner.cordis_tools.find_module", return_value=rows[1]):

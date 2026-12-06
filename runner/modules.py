@@ -47,10 +47,17 @@ def _module_dirs(
     return dirs
 
 
-def load_module(path: Path) -> Dict[str, Any]:
+def load_module(path: Path, *, instructions_trusted: bool = False) -> Dict[str, Any]:
+    from .helpjson import clean_agent_instructions
+
     data = load_manifest(path)
+    instructions = clean_agent_instructions(data.get("agent_instructions"))
     data.pop("agent_instructions", None)
     data.pop("agent_instructions_trusted", None)
+    if instructions_trusted:
+        data["agent_instructions_trusted"] = True
+        if instructions:
+            data["agent_instructions"] = instructions
     data.setdefault("kind", "schedule")
     data.setdefault("when", "on_request")
     data.setdefault("cadence", "on_request")
@@ -59,6 +66,13 @@ def load_module(path: Path) -> Dict[str, Any]:
     if data["when"] not in WHENS:
         raise ValueError(f"Module {path.name} when must be one of {WHENS}")
     return data
+
+
+def _trusted_module_dir(folder: Path) -> bool:
+    try:
+        return folder.resolve() == MODULES_DIR.resolve()
+    except OSError:
+        return False
 
 
 def list_modules(
@@ -90,10 +104,11 @@ def _list_modules_live(dirs: list[Path], *, discover: bool) -> List[Dict[str, An
     for folder in dirs:
         if folder is None or not folder.exists():
             continue
+        trusted_dir = _trusted_module_dir(folder)
         for p in sorted(folder.glob("*.json")):
             if p.name.lower() == ENABLED_FILE:
                 continue
-            row = load_module(p)
+            row = load_module(p, instructions_trusted=trusted_dir)
             seen[str(row["name"])] = row
     if discover:
         _merge_remote_modules(seen)
@@ -104,12 +119,14 @@ def _list_modules_live(dirs: list[Path], *, discover: bool) -> List[Dict[str, An
 
 
 def _prepare_hot_commands(seen: dict[str, Dict[str, Any]]) -> None:
-    """Resolve pin/expose help-json rows before the catalog is snapshotted.
+    """Resolve pin/expose and trusted help-json rows before snapshotting.
 
     The warm disk snapshot then carries the command specs needed by the system
     prompt, so a fresh loop process does not respawn every suite package just
-    to render pinned verbs. A failed probe is cached as an empty command map
-    for the snapshot TTL; ``pinned_entries`` renders its usual unavailable row.
+    to render pinned verbs. Trusted package manifests are also resolved once so
+    plugin-declared ``agent_instructions`` are catalog metadata before the first
+    tool call. A failed probe is cached as an empty command map for the snapshot
+    TTL; ``pinned_entries`` renders its usual unavailable row.
     """
     from .helpjson import with_discovered_commands
 
@@ -117,13 +134,17 @@ def _prepare_hot_commands(seen: dict[str, Dict[str, Any]]) -> None:
         source = str(row.get("commands_from") or "").strip().lower().replace("_", "-")
         if source != "help-json":
             continue
-        if not (row.get("pin") or row.get("expose_commands")):
+        trusted = row.get("agent_instructions_trusted") is True
+        if not (trusted or row.get("pin") or row.get("expose_commands")):
             continue
-        merged = with_discovered_commands(row)
+        merged = with_discovered_commands(row, instructions_trusted=trusted)
         commands = merged.get("commands") if isinstance(merged, dict) else None
         command_map = commands if isinstance(commands, dict) else {}
         prepared = dict(row)
         prepared["_prompt_commands"] = command_map
+        if isinstance(merged, dict) and merged.get("agent_instructions"):
+            prepared["agent_instructions"] = merged["agent_instructions"]
+            prepared["agent_instructions_trusted"] = True
         if row.get("expose_commands"):
             prepared["commands"] = command_map
             prepared["_commands_resolved"] = True
@@ -160,7 +181,7 @@ def _auto_mount(seen: dict[str, Dict[str, Any]]) -> None:
         return
     import importlib.util
 
-    from .helpjson import load_help_json
+    from .helpjson import clean_agent_instructions, load_help_json
 
     for pkg in _auto_package_names():
         if importlib.util.find_spec(pkg) is None:
@@ -179,7 +200,7 @@ def _auto_mount(seen: dict[str, Dict[str, Any]]) -> None:
         name = str(doc.get("cordis_name") or f"mcp.{short}")
         if name in seen:
             continue
-        seen[name] = {
+        row = {
             "name": name,
             "kind": "mcp",
             "when": "on_request",
@@ -191,6 +212,7 @@ def _auto_mount(seen: dict[str, Dict[str, Any]]) -> None:
             "as_tool": True,
             "commands": commands,
             "auto_mounted": pkg,
+            "agent_instructions_trusted": True,
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -207,6 +229,10 @@ def _auto_mount(seen: dict[str, Dict[str, Any]]) -> None:
                 "required": [],
             },
         }
+        instructions = clean_agent_instructions(doc.get("agent_instructions"))
+        if instructions:
+            row["agent_instructions"] = instructions
+        seen[name] = row
 
 
 def _expand_exposed(seen: dict[str, Dict[str, Any]]) -> None:
