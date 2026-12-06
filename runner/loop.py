@@ -20,7 +20,7 @@ import uuid
 from typing import Any, Callable
 
 from .attachments import render_user_content, vision_enabled
-from .catalog import catalog_full_enabled, compact_catalog_rows
+from .catalog import catalog_full_enabled, compact_catalog_rows, render_capability_instructions
 from .cordis_tools import is_cordis_tool, receipt_for, run_cordis_tool
 from .fence import FENCE_SYSTEM_NOTE, HarnessError, HarnessMessage, fence_untrusted, present_tool_result
 from .delivery import ReactionDeltaSink, bind_delivery, emit_sideband
@@ -502,6 +502,17 @@ def _record_llm_usage(
         pass
 
 
+def _catalog_modules_for_prompt(workspace=None, channel: str = "", room_mode: bool = False) -> list[dict[str, Any]]:
+    from .toolsets import filter_modules, filter_room_modules
+
+    return filter_room_modules(
+        filter_modules(
+            list_modules(workspace=workspace), channel=channel, workspace=workspace
+        ),
+        room_mode=room_mode,
+    )
+
+
 def _augment_system(
     system: str,
     project: str = "",
@@ -510,6 +521,7 @@ def _augment_system(
     turn_tier: str = "agent",
     allow_reactions: bool = False,
     room_mode: bool = False,
+    include_modules: bool = True,
     ambient: bool = False,
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
@@ -533,6 +545,12 @@ def _augment_system(
         block = skills_prompt_block(workspace)
         if block:
             chunks.append(block)
+        if include_modules:
+            capability_instructions = render_capability_instructions(
+                _catalog_modules_for_prompt(workspace=workspace, channel=channel, room_mode=room_mode)
+            )
+            if capability_instructions:
+                chunks.append(capability_instructions)
         pinned = pinned_verbs_prompt_block(workspace=workspace, channel=channel, room_mode=room_mode)
         if pinned:
             chunks.append(pinned)
@@ -898,13 +916,8 @@ def _skills_for_prompt(
     compact: bool = False,
     room_mode: bool = False,
 ) -> list[tuple[str, str]]:
-    from .toolsets import filter_modules, filter_room_modules
-
-    modules = filter_room_modules(
-        filter_modules(
-            list_modules(workspace=workspace), channel=channel, workspace=workspace
-        ),
-        room_mode=room_mode,
+    modules = _catalog_modules_for_prompt(
+        workspace=workspace, channel=channel, room_mode=room_mode
     )
     if compact and not catalog_full_enabled():
         return compact_catalog_rows(modules)
@@ -953,6 +966,7 @@ def build_payload(
         turn_tier=turn_tier,
         allow_reactions=allow_reactions,
         room_mode=room_mode,
+        include_modules=include_modules,
         ambient=ambient,
     )
     user_content = render_user_content(user_message, attachments, vision=vision)
@@ -975,16 +989,21 @@ def build_payload(
     try:
         from agents_traces.prompt import PromptParts, clock_message, system_messages
     except ImportError:
+        from xml.sax.saxutils import escape
+
+        def _xml(value: Any) -> str:
+            return escape(str(value or ""), {'"': "&quot;", "'": "&apos;"})
+
         messages: list[dict[str, Any]] = []
-        sess_attr = f'id="{session}"'
+        sess_attr = f'id="{_xml(session)}"'
         if start_date:
-            sess_attr += f' start_date="{start_date}"'
+            sess_attr += f' start_date="{_xml(start_date)}"'
         messages.append(
             {
                 "role": "system",
                 "content": (
                     "<system_prompt>\n"
-                    f"  <instructions>\n    <text>{system}</text>\n  </instructions>\n"
+                    f"  <instructions>\n    <text>{_xml(system)}</text>\n  </instructions>\n"
                     f"  <runtime_context>\n    <session {sess_attr}/>\n  </runtime_context>\n"
                     "</system_prompt>"
                 ),

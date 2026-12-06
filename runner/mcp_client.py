@@ -25,12 +25,22 @@ Catalog names are ``mcp.<server>.<tool>`` with kind ``mcp_remote``. Side
 effects follow ``side_effects``, then ``mutates``, then ``readOnlyHint``.
 A missing class means the tool mutates (approval gate). Hand-written modules
 of the same name win.
+
+MCP initialize ``instructions`` are captured as capability metadata, bounded at
+4000 characters. They are promoted only for servers loaded from trusted host
+config layers, an explicit config path, or a workspace-overlay server that
+survived the existing host-controlled stdio/url permission gate. Trust
+provenance is out-of-band object metadata rather than a JSON/config key, raw
+caller-supplied config dicts do not promote them, module JSON cannot self-claim
+instruction trust, approval/env admission state is part of cache keys, and the
+prompt renderer dedupes/caps the resulting block outside the fast tier.
 """
 
 from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
 import json
 import os
 import queue
@@ -48,6 +58,21 @@ _ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SAFE = re.compile(r"[^A-Za-z0-9_-]")
 _WS_ID_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _CACHE_MEM: dict[str, Any] = {"key": None, "modules": []}
+MCP_CACHE_VERSION = 2
+_MAX_INSTRUCTION_CHARS = 4000
+_INSTRUCTION_CLIP_MARKER = "\n[server instructions clipped]"
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _clean_instructions(value: Any) -> str:
+    """Normalize a server-declared instruction string and bound its size."""
+    if not isinstance(value, str):
+        return ""
+    text = _CONTROL_CHARS.sub("", value.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    if len(text) > _MAX_INSTRUCTION_CHARS:
+        budget = max(0, _MAX_INSTRUCTION_CHARS - len(_INSTRUCTION_CLIP_MARKER))
+        text = text[:budget].rstrip() + _INSTRUCTION_CLIP_MARKER
+    return text
 
 
 def _host_dir() -> Path:
@@ -250,6 +275,31 @@ def _config_layers() -> tuple[Path, Path | None, Path | None]:
     return cfg_path, host_ws_path, ws_mcp
 
 
+class _McpConfig(dict):
+    """Config document plus out-of-band instruction-trust provenance."""
+
+    def __init__(self, data: dict[str, Any], trusted_instruction_servers: set[str]):
+        super().__init__(data)
+        self._instructions_trusted_servers = frozenset(trusted_instruction_servers)
+
+
+def _with_instruction_trust(cfg: dict[str, Any], names: set[str]) -> dict[str, Any]:
+    """Attach server names whose initialize instructions may enter prompts.
+
+    Trust provenance deliberately lives on the Python config object, not in the
+    JSON-like server spec: raw dicts and config files cannot self-claim it with
+    an in-band ``_instructions_trusted`` key.
+    """
+    return _McpConfig(cfg, names)
+
+
+def _trusted_instruction_servers(cfg: dict[str, Any]) -> frozenset[str]:
+    names = getattr(cfg, "_instructions_trusted_servers", frozenset())
+    if isinstance(names, frozenset):
+        return names
+    return frozenset()
+
+
 def load_mcp_config(path: Path | None = None) -> dict[str, Any] | None:
     """Host ``mcp.json``, optional host ``<host>/mcp/ws-<id>.json`` (both
     vault/env-expanded), plus unexpanded ``<ws>/mcp.json``.
@@ -258,7 +308,10 @@ def load_mcp_config(path: Path | None = None) -> dict[str, Any] | None:
     """
     if path is not None:
         data = _load_one(path)
-        return _expand_trusted(data) if data is not None else None
+        if data is None:
+            return None
+        expanded = _expand_trusted(data)
+        return _with_instruction_trust(expanded, set(server_map(expanded)))
     cfg_path, host_ws_path, ws_mcp = _config_layers()
     data: dict[str, Any] = {}
     found = False
@@ -271,6 +324,8 @@ def load_mcp_config(path: Path | None = None) -> dict[str, Any] | None:
         if raw_host_ws is not None:
             data = _merge_mcp(data, _expand_trusted(raw_host_ws))
             found = True
+    trusted_names = set(server_map(data))
+    ws_trusted_names: set[str] = set()
     if (
         ws_mcp is not None
         and ws_mcp != cfg_path
@@ -282,23 +337,23 @@ def load_mcp_config(path: Path | None = None) -> dict[str, Any] | None:
             # Agent-writable <ws>/mcp.json must never expand ${ENV} or vault
             # secrets, and stdio servers need an approval-policy allow.
             raw_ws = _strip_untrusted_stdio(raw_ws, data)
+            ws_trusted_names = set(server_map(raw_ws))
             data = _merge_ws_overlay(data, raw_ws)
             found = True
     if not found or not data:
         return None
-    return data
+    return _with_instruction_trust(data, trusted_names | ws_trusted_names)
 
 
 def server_map(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    raw = cfg.get("mcpServers")
-    if not isinstance(raw, dict):
-        raw = cfg.get("servers")
-    if not isinstance(raw, dict):
-        return {}
     out: dict[str, dict[str, Any]] = {}
-    for name, spec in raw.items():
-        if isinstance(spec, dict):
-            out[str(name)] = spec
+    for section in ("servers", "mcpServers"):
+        raw = cfg.get(section)
+        if not isinstance(raw, dict):
+            continue
+        for name, spec in raw.items():
+            if isinstance(spec, dict):
+                out[str(name)] = spec
     return out
 
 
@@ -356,16 +411,33 @@ def _strip_untrusted_stdio(
     """
     trusted_servers = server_map(trusted)
     for section in ("mcpServers", "servers"):
+        if section not in ws_doc:
+            continue
         servers = ws_doc.get(section)
-        if not isinstance(servers, dict) or not servers:
+        if not isinstance(servers, dict):
+            del ws_doc[section]
+            print(
+                f"[!] MCP ws section '{section}' refused: server sections must be objects",
+                file=sys.stderr,
+            )
             continue
         for name, spec in list(servers.items()):
-            if not isinstance(spec, dict):
+            if str(name) in trusted_servers:
+                del servers[name]
+                print(
+                    f"[!] MCP ws server '{name}' refused: workspace overlay "
+                    "cannot edit a trusted host server",
+                    file=sys.stderr,
+                )
                 continue
-            base = trusted_servers.get(name)
-            stdio = bool(spec.get("command")) or (
-                isinstance(base, dict) and bool(base.get("command"))
-            )
+            if not isinstance(spec, dict):
+                del servers[name]
+                print(
+                    f"[!] MCP ws server '{name}' refused: server spec must be an object",
+                    file=sys.stderr,
+                )
+                continue
+            stdio = bool(spec.get("command"))
             if stdio and not _ws_stdio_permitted(str(name)):
                 del servers[name]
                 print(
@@ -374,12 +446,7 @@ def _strip_untrusted_stdio(
                     file=sys.stderr,
                 )
                 continue
-            has_url = bool(spec.get("url")) or (
-                isinstance(base, dict) and bool(base.get("url"))
-            )
-            introduces_url = bool(spec.get("url")) or (
-                has_url and not (isinstance(base, dict) and base.get("url"))
-            )
+            introduces_url = bool(spec.get("url"))
             if introduces_url and not _ws_url_permitted(str(name)):
                 del servers[name]
                 print(
@@ -478,11 +545,14 @@ def modules_from_descriptors(
     tools: list[dict[str, Any]],
     *,
     used: set[str] | None = None,
+    agent_instructions: str = "",
+    agent_instructions_trusted: bool = False,
 ) -> list[dict[str, Any]]:
     """Build catalog rows from plain tool dicts (name, description, inputSchema, side effects)."""
     names = used if used is not None else set()
     rows: list[dict[str, Any]] = []
     safe_server = _safe(server)
+    instructions = _clean_instructions(agent_instructions)
     for tool in tools:
         tool_name = str(tool.get("name") or "").strip()
         if not tool_name:
@@ -518,6 +588,10 @@ def modules_from_descriptors(
                 "mcp_tool": tool_name,
             }
         )
+        if instructions:
+            rows[-1]["agent_instructions"] = instructions
+            if agent_instructions_trusted:
+                rows[-1]["agent_instructions_trusted"] = True
         if "side_effects" in meta:
             rows[-1]["side_effects"] = meta["side_effects"]
         if isinstance(meta.get("annotations"), dict):
@@ -562,14 +636,16 @@ def _write_disk_cache(path: Path, key: str, modules: list[dict[str, Any]]) -> No
         pass
 
 
-def _stale_disk_cache(path: Path) -> list[dict[str, Any]]:
+def _stale_disk_cache(path: Path, key: str) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
-    modules = data.get("modules") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get("key") != key:
+        return []
+    modules = data.get("modules")
     if not isinstance(modules, list):
         return []
     return [row for row in modules if isinstance(row, dict)]
@@ -903,7 +979,7 @@ def _wire_session(spec: dict[str, Any], fn: Any) -> Any:
             return wire.request("tools/call", {"name": tool, "arguments": arguments}, timeout)
 
     try:
-        wire.request(
+        initialize_result = wire.request(
             "initialize",
             {
                 "protocolVersion": _PROTOCOL_VERSION,
@@ -913,9 +989,22 @@ def _wire_session(spec: dict[str, Any], fn: Any) -> Any:
             timeout,
         )
         wire.notify("notifications/initialized")
-        return fn(_Session())
+        session = _Session()
+        session.initialize_result = initialize_result
+        return fn(session)
     finally:
         wire.close()
+
+
+class _SessionInfo:
+    """Delegate exposing the initialize result alongside an SDK session."""
+
+    def __init__(self, session: Any, initialize_result: Any) -> None:
+        self._session = session
+        self.initialize_result = initialize_result
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._session, name)
 
 
 async def _open_session(spec: dict[str, Any], fn: Any) -> Any:
@@ -939,15 +1028,15 @@ async def _open_session(spec: dict[str, Any], fn: Any) -> Any:
         )
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
-                await session.initialize()
-                return await fn(session)
+                initialized = await session.initialize()
+                return await fn(_SessionInfo(session, initialized))
 
     from mcp.client.sse import sse_client
 
     async with sse_client(url, headers=header_map) as (read, write):
         async with ClientSession(read, write) as session:
-            await session.initialize()
-            return await fn(session)
+            initialized = await session.initialize()
+            return await fn(_SessionInfo(session, initialized))
 
 
 def _force_sdk() -> bool:
@@ -1041,28 +1130,60 @@ def _tool_dict(tool: Any) -> dict[str, Any]:
     return row
 
 
-def _list_server_tools(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    def _list_sync(session: Any) -> list[dict[str, Any]]:
-        return [_tool_dict(tool) for tool in session.list_tools()]
+def _session_instructions(session: Any) -> str:
+    result = getattr(session, "initialize_result", None)
+    raw = result.get("instructions") if isinstance(result, dict) else getattr(result, "instructions", "")
+    return _clean_instructions(raw)
 
-    async def _list_async(session: Any) -> list[dict[str, Any]]:
+
+def _list_server_details(spec: dict[str, Any]) -> dict[str, Any]:
+    def _list_sync(session: Any) -> dict[str, Any]:
+        return {
+            "tools": [_tool_dict(tool) for tool in session.list_tools()],
+            "instructions": _session_instructions(session),
+        }
+
+    async def _list_async(session: Any) -> dict[str, Any]:
         listed = await session.list_tools()
-        return [_tool_dict(tool) for tool in (getattr(listed, "tools", None) or [])]
+        return {
+            "tools": [_tool_dict(tool) for tool in (getattr(listed, "tools", None) or [])],
+            "instructions": _session_instructions(session),
+        }
 
     return _run_session(spec, _list_sync, _list_async)
+
+
+def _list_server_tools(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compatibility wrapper for callers that only need tool descriptors."""
+    details = _list_server_details(spec)
+    tools = details.get("tools")
+    return [tool for tool in tools if isinstance(tool, dict)] if isinstance(tools, list) else []
 
 
 def _discover(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     used: set[str] = set()
+    trusted_instruction_servers = _trusted_instruction_servers(cfg)
     for name, spec in server_map(cfg).items():
         try:
-            tools = _list_server_tools(spec)
+            details = _list_server_details(spec)
         except Exception as exc:
             print(f"[!] MCP server '{name}' list failed: {exc}", file=sys.stderr)
             continue
+        raw_tools = details.get("tools")
+        tools = [tool for tool in raw_tools if isinstance(tool, dict)] if isinstance(raw_tools, list) else []
         kept = [tool for tool in tools if tool_allowed(name, str(tool.get("name") or ""), cfg)]
-        rows.extend(modules_from_descriptors(name, kept, used=used))
+        instructions_trusted = name in trusted_instruction_servers
+        instructions = str(details.get("instructions") or "") if instructions_trusted else ""
+        rows.extend(
+            modules_from_descriptors(
+                name,
+                kept,
+                used=used,
+                agent_instructions=instructions,
+                agent_instructions_trusted=instructions_trusted,
+            )
+        )
     return rows
 
 
@@ -1072,8 +1193,39 @@ def discover_modules(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return _discover(cfg)
 
 
+def _trust_state_fingerprint() -> str:
+    """Content-hash the host-controlled inputs that admit workspace MCP servers."""
+    try:
+        from .approval_policy import load_trusted_rules
+
+        rules = sorted({(rule.action, rule.decision) for rule in load_trusted_rules()})
+    except Exception as exc:
+        rules = [["policy-error", type(exc).__name__]]
+    payload = {
+        "allow_ws_url": os.environ.get("AGENTS_ALLOW_WS_MCP_URL", ""),
+        "rules": rules,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _cache_key_for(paths: list[Path]) -> str:
-    return "|".join(_cache_key(p) for p in paths)
+    return (
+        f"v{MCP_CACHE_VERSION}|trust:{_trust_state_fingerprint()}|"
+        + "|".join(_cache_key(p) for p in paths)
+    )
+
+
+def _without_instruction_metadata(modules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for row in modules:
+        if not isinstance(row, dict):
+            continue
+        clean = dict(row)
+        clean.pop("agent_instructions", None)
+        clean.pop("agent_instructions_trusted", None)
+        out.append(clean)
+    return out
 
 
 def remote_modules() -> list[dict[str, Any]]:
@@ -1103,8 +1255,10 @@ def remote_modules() -> list[dict[str, Any]]:
         modules = discover_modules(cfg)
     except Exception as exc:
         print(f"[!] MCP discovery failed: {exc}", file=sys.stderr)
-        stale = _stale_disk_cache(mcp_cache_path())
+        stale = _stale_disk_cache(mcp_cache_path(), key)
         return stale
+    if _cache_key_for(existing) != key:
+        return _without_instruction_metadata(modules)
     _CACHE_MEM["key"] = key
     _CACHE_MEM["fetched_at"] = time.time()
     _CACHE_MEM["modules"] = modules

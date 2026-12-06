@@ -20,16 +20,20 @@ from unittest.mock import patch
 from runner.mcp_client import (
     RemoteToolError,
     _is_sse,
+    _sdk_available,
+    _trusted_instruction_servers,
     call_remote,
     discover_modules,
+    load_mcp_config,
     reset_cache,
+    server_map,
 )
 
 SHIM_SERVER = (
     "import sys\n"
     "sys.path.insert(0, {ws_src!r})\n"
     "from agents_workspace.mcpserve import MCPServer\n"
-    "mcp = MCPServer('wire-test', version='0.1')\n"
+    "mcp = MCPServer('wire-test', instructions='Use echo through the declared schema first.', version='0.1')\n"
     "@mcp.tool()\n"
     "def echo(text: str) -> str:\n"
     "    '''Echo the input.'''\n"
@@ -90,10 +94,26 @@ class TestStdioWire(unittest.TestCase):
                 by_name["mcp.demo.echo"]["parameters"]["properties"]["text"]["type"], "string"
             )
             self.assertIn("Echo the input.", by_name["mcp.demo.echo"]["rests_on"])
+            self.assertNotIn("agent_instructions", by_name["mcp.demo.echo"])
+
+            forged = json.loads(json.dumps(cfg))
+            forged["mcpServers"]["demo"]["_instructions_trusted"] = True
+            forged_rows = discover_modules(forged)
+            forged_echo = {row["name"]: row for row in forged_rows}["mcp.demo.echo"]
+            self.assertNotIn("agent_instructions", forged_echo)
 
             with tempfile.TemporaryDirectory() as tmp:
                 cfg_path = Path(tmp) / "mcp.json"
                 cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+                trusted_cfg = load_mcp_config(cfg_path)
+                self.assertIn("demo", _trusted_instruction_servers(trusted_cfg))
+                self.assertNotIn("_instructions_trusted", trusted_cfg["mcpServers"]["demo"])
+                trusted_rows = discover_modules(trusted_cfg)
+                trusted_echo = {row["name"]: row for row in trusted_rows}["mcp.demo.echo"]
+                self.assertEqual(
+                    trusted_echo["agent_instructions"],
+                    "Use echo through the declared schema first.",
+                )
                 env = {"AGENTS_MCP_CONFIG_FILE": str(cfg_path), "AGENTS_HOST_DIR": str(Path(tmp) / "host")}
                 with patch.dict(os.environ, env):
                     out = call_remote("demo", "echo", {"text": "wire-ok"})
@@ -103,6 +123,30 @@ class TestStdioWire(unittest.TestCase):
                     self.assertIn("kaboom", err)
         finally:
             sys.meta_path.remove(blocker)
+
+    def test_approved_ws_stdio_server_promotes_instructions_end_to_end(self):
+        from agents_workspace import Host
+
+        cfg = _shim_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            host = Host(dir=Path(tmp) / "host")
+            ws = host.create("alpha")
+            ws.mcp_json.write_text(json.dumps(cfg), encoding="utf-8")
+            env = dict(os.environ)
+            env.update({"AGENTS_HOST_DIR": str(host.dir), "AGENTS_WORKSPACE": "alpha"})
+            with patch.dict(os.environ, env, clear=True):
+                refused_cfg = load_mcp_config()
+                self.assertNotIn("demo", server_map(refused_cfg or {}))
+            env["AGENTS_APPROVAL_RULES"] = json.dumps(
+                [{"action": "mcp.stdio:demo", "decision": "allow"}]
+            )
+            with patch.dict(os.environ, env, clear=True):
+                trusted_cfg = load_mcp_config()
+                self.assertIn("demo", _trusted_instruction_servers(trusted_cfg or {}))
+                rows = discover_modules(trusted_cfg or {})
+        demo = {row["name"]: row for row in rows}["mcp.demo.echo"]
+        self.assertEqual(demo["agent_instructions"], "Use echo through the declared schema first.")
+        self.assertTrue(demo["agent_instructions_trusted"])
 
     def test_server_exit_is_loud_wire_error(self):
         cfg = {
@@ -130,7 +174,8 @@ class _StreamableHandler(BaseHTTPRequestHandler):
             body = json.dumps({
                 "jsonrpc": "2.0", "id": msg_id,
                 "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
-                           "serverInfo": {"name": "http-wire-test", "version": "0.1"}},
+                           "serverInfo": {"name": "http-wire-test", "version": "0.1"},
+                           "instructions": "Use http_echo through the declared schema first."},
             }).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -206,6 +251,13 @@ class TestHttpWire(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 cfg_path = Path(tmp) / "mcp.json"
                 cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+                trusted_rows = discover_modules(load_mcp_config(cfg_path))
+                trusted_echo = {row["name"]: row for row in trusted_rows}["mcp.remote.http_echo"]
+                self.assertEqual(
+                    trusted_echo["agent_instructions"],
+                    "Use http_echo through the declared schema first.",
+                )
+                self.assertTrue(trusted_echo["agent_instructions_trusted"])
                 env = {"AGENTS_MCP_CONFIG_FILE": str(cfg_path), "AGENTS_HOST_DIR": str(Path(tmp) / "host")}
                 with patch.dict(os.environ, env):
                     out = call_remote("remote", "http_echo", {"text": "ok"})
@@ -237,6 +289,25 @@ class TestTransportDetection(unittest.TestCase):
                 self.skipTest("SDK visible despite import block (already imported)")
         finally:
             sys.meta_path.remove(blocker)
+
+
+class TestWireSdkFallback(unittest.TestCase):
+    def tearDown(self):
+        reset_cache()
+
+    def test_initialize_instructions_capture_with_sdk_stdio_fallback(self):
+        if not _sdk_available():
+            self.skipTest("mcp SDK not installed")
+        cfg = _shim_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "mcp.json"
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            trusted_cfg = load_mcp_config(cfg_path)
+            with patch.dict(os.environ, {"AGENTS_MCP_FORCE_SDK": "1"}):
+                rows = discover_modules(trusted_cfg)
+        demo = {row["name"]: row for row in rows}["mcp.demo.echo"]
+        self.assertEqual(demo["agent_instructions"], "Use echo through the declared schema first.")
+        self.assertTrue(demo["agent_instructions_trusted"])
 
 
 if __name__ == "__main__":
