@@ -207,8 +207,11 @@ FAST_TIER_NOTE = (
     "If a task truly requires action, call list_catalog first, then load_schema, then call_job."
 )
 AMBIENT_NOTE = (
-    "This is ambient room chatter, not a direct prompt to you. Respond only if you have "
-    "something genuinely worth adding; otherwise reply with exactly <agents-silence/> and nothing else.\n"
+    "This is ambient room chatter, not a direct prompt to you. Default to silence: reply with "
+    "exactly <agents-silence/> and nothing else unless you are clearly the right voice to add "
+    "something — a question you can actually answer, a request directed at you, or a take that "
+    "genuinely lands. Greetings, banter between members, and statements need no reply. Silence "
+    "is never rude here; an unneeded reply is noise.\n"
 )
 EXPRESSIVE_REACTION_NOTE = (
     "In chat rooms you may acknowledge with a platform reaction instead of text. "
