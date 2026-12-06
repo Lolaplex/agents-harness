@@ -390,9 +390,11 @@ def execute_job(
     workspace_ref = str(manifest.get("workspace") or "").strip()
     job_env = None
     job_root = None
+    job_workspace = None
     workspace_error = ""
     if workspace is not None:
         # Explicit object: child env comes straight from it, no re-resolve.
+        job_workspace = workspace
         job_env = _tool_env(workspace, manifest)
         if _lock_on():
             job_root = workspace.workdir.resolve(strict=False)
@@ -403,13 +405,15 @@ def execute_job(
         if ws is None:
             workspace_error = f"unknown workspace: {workspace_ref}"
         else:
+            job_workspace = ws
             job_env = _tool_env(ws, manifest)
             if _lock_on():
                 job_root = ws.workdir.resolve(strict=False)
     else:
         from agents_workspace import Workspace
 
-        job_env = _tool_env(Workspace.from_env(), manifest, inherit_persona=True)
+        job_workspace = Workspace.from_env()
+        job_env = _tool_env(job_workspace, manifest, inherit_persona=True)
 
     print(f"[*] Running '{name}' (rests on: {manifest['rests_on']})...", file=sys.stderr)
     print(f"    CMD: {verb}" + (f" {extra_argv}" if extra_argv else ""), file=sys.stderr)
@@ -418,6 +422,7 @@ def execute_job(
     exit_code = -1
     stdout_text = ""
     stderr_text = ""
+    artifact_refs: list[dict[str, Any]] = []
 
     try:
         cmd = verb_to_argv(verb, extra_argv)
@@ -440,6 +445,21 @@ def execute_job(
             exit_code = proc.returncode
             stdout_text = redact_tool_output(proc.stdout.strip())
             stderr_text = redact_tool_output(proc.stderr.strip())
+            if job_workspace is not None and stdout_text:
+                try:
+                    from .artifacts import ARTIFACT_MARKER, extract_cli_artifacts
+
+                    if ARTIFACT_MARKER in stdout_text:
+                        stdout_text, artifact_refs = extract_cli_artifacts(
+                            stdout_text,
+                            ws=job_workspace,
+                            module=name,
+                            tool=name,
+                            session=os.environ.get("AGENTS_SESSION_ID", ""),
+                            run=str(manifest.get("run") or os.environ.get("AGENTS_RUN_ID", "")),
+                        )
+                except Exception as exc:
+                    print(f"[!] '{name}' artifact extraction failed: {exc}", file=sys.stderr)
 
             if exit_code != expected_exit:
                 status = "FAILED"
@@ -475,6 +495,8 @@ def execute_job(
         "stderr_tail": _trace_tail(stderr_text),
         "extra_argv": extra_argv or [],
     }
+    if artifact_refs:
+        record["artifacts"] = artifact_refs
 
     # Local repo log, plus user-agent traces when enabled (env or existing dir).
     # The log keeps the short tail only. Callers receive the full strings too.

@@ -50,9 +50,18 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from .artifacts import (
+    ArtifactError,
+    artifact_line,
+    current_artifact_context,
+    register_artifact_bytes,
+    resolve_workspace,
+)
 
 _ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SAFE = re.compile(r"[^A-Za-z0-9_-]")
@@ -1276,7 +1285,118 @@ class RemoteToolError(str):
     __slots__ = ()
 
 
-def _content_text(result: Any) -> str:
+class ArtifactToolResult(str):
+    """Plain model-facing MCP text with registered artifact refs attached.
+
+    Existing callers keep a real ``str`` interface; structured callers may read
+    ``artifacts`` without parsing base64 blobs or changing the return type.
+    """
+
+    def __new__(cls, value: str, artifacts: list[dict[str, Any]] | None = None):
+        obj = str.__new__(cls, value)
+        obj.artifacts = list(artifacts or [])
+        return obj
+
+
+def _block_value(block: Any, *names: str) -> Any:
+    for name in names:
+        if isinstance(block, dict) and name in block:
+            return block.get(name)
+        value = getattr(block, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _uri_name(uri: Any, *, tool: str, mime: str) -> str:
+    text = str(uri or "").strip()
+    name = ""
+    if text:
+        try:
+            parsed = urllib.parse.urlparse(text)
+            raw_name = parsed.path.rsplit("/", 1)[-1] if parsed.scheme else text.replace("\\", "/").rsplit("/", 1)[-1]
+            name = urllib.parse.unquote(raw_name)
+        except Exception:
+            name = ""
+    if name:
+        return name
+    ext = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+        "application/pdf": ".pdf",
+        "text/plain": ".txt",
+    }.get(str(mime or "").lower(), ".bin")
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", tool or "artifact").strip("_") or "artifact"
+    return stem + ext
+
+
+def _structured_block(block: Any) -> dict[str, Any] | None:
+    kind = str(_block_value(block, "type") or "").strip().lower()
+    if kind == "image":
+        data = _block_value(block, "data")
+        mime = _block_value(block, "mimeType", "mime_type", "mime")
+        if data in (None, ""):
+            return {"error": "image block missing data"}
+        return {
+            "data": data,
+            "base64": True,
+            "mime": str(mime or ""),
+            "uri": "",
+        }
+    if kind not in {"resource", "embedded_resource"}:
+        return None
+    resource = _block_value(block, "resource")
+    if resource in (None, ""):
+        resource = block
+    blob = _block_value(resource, "blob")
+    text = _block_value(resource, "text")
+    mime = _block_value(resource, "mimeType", "mime_type", "mime")
+    uri = _block_value(resource, "uri")
+    if blob not in (None, ""):
+        return {"data": blob, "base64": True, "mime": str(mime or ""), "uri": str(uri or "")}
+    if text is not None:
+        return {"data": text, "base64": False, "mime": str(mime or ""), "uri": str(uri or "")}
+    return {"error": "resource block missing blob or text"}
+
+
+def _register_structured_block(
+    block: Any,
+    *,
+    default_module: str,
+    default_tool: str,
+) -> tuple[str, dict[str, Any] | None]:
+    parsed = _structured_block(block)
+    if parsed is None:
+        return "", None
+    if parsed.get("error"):
+        return f"[artifact rejected: {parsed['error']}]", None
+    try:
+        ctx = current_artifact_context()
+        ws = ctx.get("ws") or resolve_workspace()
+        module = str(ctx.get("module") or default_module or "")
+        tool = str(ctx.get("tool") or default_tool or "")
+        mime = str(parsed.get("mime") or "")
+        ref = register_artifact_bytes(
+            parsed.get("data"),
+            ws=ws,
+            name=_uri_name(parsed.get("uri"), tool=tool, mime=mime),
+            mime=mime,
+            module=module,
+            tool=tool,
+            session=str(ctx.get("session") or os.environ.get("AGENTS_SESSION_ID", "")),
+            run=str(ctx.get("run") or os.environ.get("AGENTS_RUN_ID", "")),
+            base64_encoded=bool(parsed.get("base64")),
+        )
+        return artifact_line(ref), ref
+    except ArtifactError as exc:
+        return f"[artifact rejected: {exc}]", None
+    except Exception as exc:
+        return f"[artifact rejected: {type(exc).__name__}: {exc}]", None
+
+
+def _content_text(result: Any, *, default_module: str = "", default_tool: str = "") -> str:
     if isinstance(result, dict):
         blocks = result.get("content")
         is_error = bool(result.get("isError"))
@@ -1284,7 +1404,19 @@ def _content_text(result: Any) -> str:
         blocks = getattr(result, "content", None)
         is_error = bool(getattr(result, "isError", False))
     chunks: list[str] = []
+    artifacts: list[dict[str, Any]] = []
     for block in blocks or []:
+        if _structured_block(block) is not None:
+            line, ref = _register_structured_block(
+                block,
+                default_module=default_module,
+                default_tool=default_tool,
+            )
+            if line:
+                chunks.append(line)
+            if ref is not None:
+                artifacts.append(ref)
+            continue
         text = getattr(block, "text", None)
         if text:
             chunks.append(str(text))
@@ -1296,16 +1428,24 @@ def _content_text(result: Any) -> str:
     body = "\n".join(chunks).strip()
     if is_error:
         return RemoteToolError("MCP error: " + (body or "tool failed"))
+    if artifacts:
+        return ArtifactToolResult(body, artifacts)
     return body
 
 
-def _call(spec: dict[str, Any], tool: str, arguments: dict[str, Any]) -> str:
+def _call(spec: dict[str, Any], tool: str, arguments: dict[str, Any], *, server: str = "") -> str:
+    module = f"mcp.{server}" if server else ""
+
     def _invoke_sync(session: Any) -> str:
-        return _content_text(session.call_tool(tool, arguments))
+        return _content_text(
+            session.call_tool(tool, arguments),
+            default_module=module,
+            default_tool=tool,
+        )
 
     async def _invoke_async(session: Any) -> str:
         result = await session.call_tool(tool, arguments)
-        return _content_text(result)
+        return _content_text(result, default_module=module, default_tool=tool)
 
     return _run_session(spec, _invoke_sync, _invoke_async)
 
@@ -1322,7 +1462,7 @@ def call_remote(server: str, tool: str, arguments: dict[str, Any] | None = None)
     if not tool_allowed(server, tool, cfg):
         raise RuntimeError(f"MCP tool '{server}/{tool}' is not allowed")
     payload = arguments if isinstance(arguments, dict) else {}
-    return _call(spec, tool, payload)
+    return _call(spec, tool, payload, server=server)
 
 
 def reset_cache() -> None:
