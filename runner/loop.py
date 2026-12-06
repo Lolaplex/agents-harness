@@ -105,6 +105,7 @@ def _record(
     platform_message_id: str = "",
     delivery_kind: str = "",
     room_mode: bool = False,
+    artifacts: list[dict[str, Any]] | None = None,
 ) -> None:
     try:
         from agents_traces.assemble import record_message
@@ -129,6 +130,7 @@ def _record(
             user=user,
             user_id=user_id,
             project=project,
+            binary_refs=list(artifacts or []) or None,
             producer="runner.loop",
             sync_scope=os.environ.get("AGENTS_TRACE_SYNC_SCOPE", "none"),
         )
@@ -141,6 +143,7 @@ def _record(
         user=user,
         user_id=user_id,
         project=project,
+        binary_refs=list(artifacts or []) or None,
     )
 
 
@@ -377,6 +380,7 @@ def _emit_trailer(
     reactions: list[dict[str, Any]] | None = None,
     conversation: str = "",
     chat_target: str = "",
+    artifacts: list[dict[str, Any]] | None = None,
 ) -> None:
     # Stream delivery used to return here, so /v1/stream never received session.
     _ = mode
@@ -393,6 +397,8 @@ def _emit_trailer(
         data["clarify"] = clarify
     if reactions:
         data["reactions"] = list(reactions)
+    if artifacts:
+        data["artifacts"] = list(artifacts)
     if conversation:
         data["conversation"] = conversation
     if chat_target:
@@ -432,6 +438,7 @@ def _record_tool(
     *,
     duration_ms: float | None = None,
     error: str | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> None:
     if not session:
         return
@@ -457,6 +464,7 @@ def _record_tool(
             duration_ms=duration_ms,
             status=status,
             error=error,
+            metadata=dict(metadata) if metadata else None,
         )
         TraceStore().append(event)
     except Exception:
@@ -641,6 +649,8 @@ def _run_tool_calls(
     workspace: Any = None,
     events: list[dict[str, Any]] | None = None,
     room_mode: bool = False,
+    artifacts: list[dict[str, Any]] | None = None,
+    run: str = "",
 ) -> list[dict[str, Any]]:
     """Route tool_calls through the Cordis tools (closed carrier) with loop protection and trace recording."""
     messages: list[dict[str, Any]] = []
@@ -670,6 +680,7 @@ def _run_tool_calls(
         emit_sideband("tool_start", id=call_id, tool=name, args_preview=str(raw_args)[:300])
         t0 = time.perf_counter()
         outcome_ok = True
+        artifact_refs: list[dict[str, Any]] = []
 
         if is_cordis_tool(name):
             # Loop protection: check identical call in same turn without mutators
@@ -704,10 +715,14 @@ def _run_tool_calls(
                     session=session,
                     workspace=workspace,
                     room_mode=room_mode,
+                    run=run,
                 )
                 content = outcome.text
                 notice = outcome.notice
                 outcome_ok = bool(getattr(outcome, "success", True))
+                artifact_refs = [dict(row) for row in (getattr(outcome, "artifacts", []) or []) if isinstance(row, dict)]
+                if artifact_refs and artifacts is not None:
+                    artifacts.extend(artifact_refs)
                 if outcome.clarify and clarifies is not None:
                     clarifies.append(outcome.clarify)
                 receipt = receipt_for(outcome)
@@ -742,6 +757,8 @@ def _run_tool_calls(
         ok = outcome_ok and not str(content).startswith("refused")
         recorded = content if not notice else notice + "\n" + content
         err_str = None if ok else str(content)[:200]
+        for artifact_ref in artifact_refs:
+            emit_sideband("artifact", id=call_id, tool=name, artifact=artifact_ref)
         emit_sideband(
             "tool_end",
             id=call_id,
@@ -750,6 +767,7 @@ def _run_tool_calls(
             duration_ms=duration_ms,
             result_preview=str(recorded)[:400],
             error=err_str,
+            **({"artifacts": artifact_refs} if artifact_refs else {}),
         )
         _record_tool(
             session=session,
@@ -759,6 +777,7 @@ def _run_tool_calls(
             status="ok" if ok else "error",
             duration_ms=duration_ms,
             error=err_str,
+            metadata={"artifacts": artifact_refs} if artifact_refs else None,
         )
         presented = present_tool_result(source if is_cordis_tool(name) else name, content)
         if notice:
@@ -1699,6 +1718,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
     completion_extra = _reasoning_extra(args.reasoning)
     if turn_tier == "fast" and args.reasoning == "auto":
         completion_extra = _reasoning_extra("off")
+    turn_run = os.environ.get("AGENTS_RUN_ID", "").strip() or f"run_{uuid.uuid4().hex[:16]}"
+    os.environ["AGENTS_RUN_ID"] = turn_run
+    os.environ["AGENTS_SESSION_ID"] = session
     turn_trace_metadata = {"turn_tier": turn_tier}
 
     def turn_request(
@@ -1767,6 +1789,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     turn_receipts: list[dict[str, Any]] = []
     turn_clarifies: list[dict[str, Any]] = []
     turn_events: list[dict[str, Any]] = []
+    turn_artifacts: list[dict[str, Any]] = []
     repair_noticed: set[tuple[Any, Any]] = set()
     repair_attempts = 0
     post_steer_continuations = 0
@@ -1858,6 +1881,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             workspace=ws,
             events=turn_events,
             room_mode=room_mode,
+            artifacts=turn_artifacts,
+            run=turn_run,
         )
         messages.append(
             {
@@ -1926,6 +1951,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             receipts=turn_receipts,
             workspace=ws,
             room_mode=room_mode,
+            artifacts=turn_artifacts,
+            run=turn_run,
         )
         messages.append(
             {
@@ -2042,6 +2069,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             actor=_turn_actor(args, resolved, role="assistant"),
             conversation=args.conversation,
             room_mode=room_mode,
+            artifacts=turn_artifacts,
         )
 
     seal_digest, seal_error = "", ""
@@ -2053,6 +2081,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             else:
                 on_status(f"trace not sealed: {seal_error}")
 
+    if turn_artifacts:
+        emit_sideband("artifacts", artifacts=turn_artifacts)
     emit(final_text)
     _emit_trailer(
         emit,
@@ -2067,6 +2097,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         reactions=reaction_directives,
         conversation=args.conversation,
         chat_target=args.chat_target,
+        artifacts=turn_artifacts,
     )
     return 0
 
@@ -2081,6 +2112,8 @@ def main(argv: list[str] | None = None) -> int:
             "AGENTS_TOOLSET",
             "AGENTS_CHAT_TARGET",
             "AGENTS_CONVERSATION",
+            "AGENTS_RUN_ID",
+            "AGENTS_SESSION_ID",
         )
     }
     try:

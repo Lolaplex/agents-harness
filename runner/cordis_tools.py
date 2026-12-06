@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .approval import call_is_mutator, gate_module
@@ -511,6 +511,7 @@ class CordisOutcome:
     receipt_source: str = ""
     notice: str = ""
     clarify: dict[str, Any] | None = None
+    artifacts: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _outcome(
@@ -523,6 +524,7 @@ def _outcome(
     receipt_source: str = "",
     notice: str = "",
     clarify: dict[str, Any] | None = None,
+    artifacts: list[dict[str, Any]] | None = None,
 ) -> CordisOutcome:
     return CordisOutcome(
         text=text,
@@ -533,6 +535,7 @@ def _outcome(
         receipt_source=receipt_source if receipt_source else text,
         notice=notice,
         clarify=clarify,
+        artifacts=list(artifacts or []),
     )
 
 
@@ -587,6 +590,61 @@ def _run_read_content(arguments: Any, *, session: str) -> CordisOutcome:
     return _outcome(text, success=bool(page.get("available")), tool="read_content", arguments=args)
 
 
+def _artifact_workspace(workspace: Any) -> Any:
+    if workspace is not None:
+        return workspace
+    try:
+        from agents_workspace import Workspace
+
+        return Workspace.from_env()
+    except Exception:
+        return None
+
+
+def _extract_unclaimed_cli_artifacts(
+    rec: dict[str, Any],
+    *,
+    workspace: Any,
+    module: str,
+    session: str,
+    run: str,
+) -> list[dict[str, Any]]:
+    """Extract marker lines from execute_job records produced outside executor.
+
+    Real subprocesses are already extracted in ``executor.execute_job``. This
+    fallback keeps direct/test-doubled job records on the same contract without
+    registering one file twice: extraction replaces the marker line in-place.
+    """
+    refs = rec.get("artifacts")
+    out = [dict(row) for row in refs if isinstance(row, dict)] if isinstance(refs, list) else []
+    stdout = rec.get("stdout")
+    if not isinstance(stdout, str) or not stdout:
+        return out
+    try:
+        from .artifacts import ARTIFACT_MARKER, extract_cli_artifacts
+
+        if ARTIFACT_MARKER not in stdout:
+            return out
+        ws = _artifact_workspace(workspace)
+        if ws is None:
+            return out
+        cleaned, claimed = extract_cli_artifacts(
+            stdout,
+            ws=ws,
+            module=module,
+            tool=module,
+            session=session,
+            run=run,
+        )
+        rec["stdout"] = cleaned
+        out.extend(claimed)
+        if claimed:
+            rec["artifacts"] = list(out)
+        return out
+    except Exception:
+        return out
+
+
 def run_cordis_tool(
     name: str,
     call: dict[str, Any],
@@ -597,6 +655,7 @@ def run_cordis_tool(
     session: str = "",
     workspace: Any = None,
     room_mode: bool = False,
+    run: str = "",
 ) -> CordisOutcome:
     """Execute one Cordis tool. Receipts are derived from this outcome."""
     tool = name.strip().lower()
@@ -708,6 +767,7 @@ def run_cordis_tool(
                 session=session,
                 workspace=workspace,
                 room_mode=room_mode,
+                run=run,
             )
             return inner
         if mod_name == "read_content":
@@ -834,14 +894,22 @@ def run_cordis_tool(
                 receipt_source=report,
             )
         if str(mod.get("kind") or "") == "mcp_remote":
+            from .artifacts import artifact_context
             from .mcp_client import RemoteToolError, call_remote
 
             try:
-                remote_out = call_remote(
-                    str(mod.get("mcp_server") or ""),
-                    str(mod.get("mcp_tool") or ""),
-                    _remote_arguments(job_args),
-                )
+                with artifact_context(
+                    ws=workspace,
+                    module=tool_name,
+                    tool=str(mod.get("mcp_tool") or ""),
+                    session=session,
+                    run=run,
+                ):
+                    remote_out = call_remote(
+                        str(mod.get("mcp_server") or ""),
+                        str(mod.get("mcp_tool") or ""),
+                        _remote_arguments(job_args),
+                    )
             except Exception as exc:
                 message = HarnessError(f"error: mcp remote failed: {exc}")
                 return _outcome(
@@ -853,6 +921,7 @@ def run_cordis_tool(
                     receipt_source=message,
                 )
             failed = isinstance(remote_out, RemoteToolError)
+            remote_artifacts = list(getattr(remote_out, "artifacts", []) or [])
             shown, source, notice = _search_visible(
                 mod,
                 job_args,
@@ -868,9 +937,17 @@ def run_cordis_tool(
                 arguments=job_args,
                 receipt_source=source,
                 notice=notice,
+                artifacts=remote_artifacts,
             )
         extra = _arguments_to_argv(mod, job_args)
-        rec = execute_job(mod, extra_argv=extra or None)
+        rec = execute_job(mod, extra_argv=extra or None, workspace=workspace)
+        cli_artifacts = _extract_unclaimed_cli_artifacts(
+            rec,
+            workspace=workspace,
+            module=tool_name,
+            session=session,
+            run=run,
+        )
         ok = subprocess_succeeded(rec)
         notice = ""
         if ok:
@@ -908,19 +985,23 @@ def run_cordis_tool(
             arguments=job_args,
             receipt_source=source,
             notice=notice,
+            artifacts=cli_artifacts,
         )
     return _outcome(HarnessError(f"unknown cordis tool {name}"), success=False, tool=name)
 
 
 def receipt_for(outcome: CordisOutcome) -> dict[str, Any] | None:
     success = bool(outcome.success) and not harness_failure(outcome.text) and not harness_failure(outcome.receipt_source)
-    return make_receipt(
+    receipt = make_receipt(
         outcome.tool,
         outcome.arguments,
         outcome.receipt_source,
         success=success,
         mutating=outcome.mutating,
     )
+    if receipt is not None and outcome.artifacts:
+        receipt["artifacts"] = [dict(row) for row in outcome.artifacts]
+    return receipt
 
 
 def _search_visible(
