@@ -642,10 +642,12 @@ def run_cordis_tool(
                 or query in catalog_domain(m, names).lower()
                 or query in str(m.get("mcp_server") or "").lower()
             ]
-        lines = [
-            f"{m['name']}\tkind={m.get('kind')}\twhen={m.get('when')}\t{m.get('rests_on', '')}"
-            for m in rows
-        ]
+        lines = []
+        for m in rows:
+            line = f"{m['name']}\tkind={m.get('kind')}\twhen={m.get('when')}\t{m.get('rests_on', '')}"
+            if m.get("agent_instructions_trusted") is True and str(m.get("agent_instructions") or "").strip():
+                line += "\tinstructions=yes"
+            lines.append(line)
         text = _visible_output("\n".join(lines) if lines else "(empty catalog)", session_id=session)
         return _outcome(text, success=True, tool="list_catalog", arguments=args)
     if tool == "load_schema":

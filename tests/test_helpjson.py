@@ -246,6 +246,39 @@ class TestClassify(unittest.TestCase):
         with patch("runner.helpjson.subprocess.run", side_effect=OSError("missing")):
             self.assertIs(with_discovered_commands(mod), mod)
 
+    def test_help_json_instructions_require_trusted_source(self) -> None:
+        doc = {
+            "commands": {"search": {"side_effects": "read-only"}},
+            "agent_instructions": "Use search before opening raw endpoints.\x00",
+        }
+
+        class Proc:
+            returncode = 0
+            stdout = json.dumps(doc)
+            stderr = ""
+
+        mod = {
+            "name": "mcp.example",
+            "verb": "python -m example_instructions",
+            "commands_from": "help-json",
+            "mutates": True,
+        }
+        clear_help_cache()
+        with patch("runner.helpjson.subprocess.run", return_value=Proc()):
+            untrusted = with_discovered_commands(mod)
+        self.assertNotIn("agent_instructions", untrusted)
+        self.assertNotIn("agent_instructions_trusted", untrusted)
+
+        clear_help_cache()
+        with patch("runner.helpjson.subprocess.run", return_value=Proc()):
+            trusted = with_discovered_commands(mod, instructions_trusted=True)
+        self.assertEqual(
+            trusted["agent_instructions"],
+            "Use search before opening raw endpoints.",
+        )
+        self.assertTrue(trusted["agent_instructions_trusted"])
+        clear_help_cache()
+
     def test_call_job_gates_discovered_commands(self) -> None:
         clear_help_cache()
         doc = {
