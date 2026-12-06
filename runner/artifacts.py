@@ -83,6 +83,26 @@ def _path_key(path: Path) -> str:
     return text
 
 
+def _lexical_key(path: Path) -> str:
+    text = os.path.normcase(os.path.normpath(str(path.expanduser().absolute())))
+    for prefix in ("\\\\?\\unc\\", "\\\\?\\"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    return text
+
+
+def _under_lexical(root: Path, path: Path) -> bool:
+    root_s = _lexical_key(root)
+    child_s = _lexical_key(path)
+    if not root_s or not child_s:
+        return False
+    if child_s == root_s:
+        return True
+    prefix = root_s if root_s.endswith(os.sep) else root_s + os.sep
+    return child_s.startswith(prefix)
+
+
 def _under(root: Path, path: Path) -> bool:
     root_s = _path_key(root)
     child_s = _path_key(path)
@@ -153,8 +173,8 @@ def _workdir_allowed(ws: Any, workdir: Path) -> bool:
     return True
 
 
-def artifact_allowed_roots(ws: Any) -> list[Path]:
-    """Resolved source roots permitted for file-artifact claims."""
+def _artifact_allowed_root_pairs(ws: Any) -> list[tuple[Path, Path]]:
+    """(raw, resolved) source roots permitted for file-artifact claims."""
     base = Path(ws.dir)
     roots = [
         base / "browser",
@@ -163,24 +183,31 @@ def artifact_allowed_roots(ws: Any) -> list[Path]:
         base / "work",
         base / "tmp",
     ]
+    raw_workdir = Path(ws.workdir).expanduser()
     try:
-        workdir = Path(ws.workdir).expanduser().resolve(strict=False)
+        workdir = raw_workdir.resolve(strict=False)
     except (OSError, RuntimeError):
-        workdir = Path(ws.workdir).expanduser().absolute()
+        workdir = raw_workdir.absolute()
     if _workdir_allowed(ws, workdir):
-        roots.append(workdir)
-    out: list[Path] = []
+        roots.append(raw_workdir)
+    out: list[tuple[Path, Path]] = []
     keys: set[str] = set()
     for root in roots:
+        raw = Path(root).expanduser()
         try:
-            resolved = Path(root).expanduser().resolve(strict=False)
+            resolved = raw.resolve(strict=False)
         except (OSError, RuntimeError):
-            resolved = Path(root).expanduser().absolute()
+            resolved = raw.absolute()
         key = _path_key(resolved)
         if key and key not in keys:
             keys.add(key)
-            out.append(resolved)
+            out.append((raw, resolved))
     return out
+
+
+def artifact_allowed_roots(ws: Any) -> list[Path]:
+    """Resolved source roots permitted for file-artifact claims."""
+    return [resolved for _raw, resolved in _artifact_allowed_root_pairs(ws)]
 
 
 def _validate_source_path(path: str | Path, ws: Any) -> tuple[Path, Path]:
@@ -196,16 +223,32 @@ def _validate_source_path(path: str | Path, ws: Any) -> tuple[Path, Path]:
 
     denied = _denied_paths(ws)
     for denied_root in denied:
-        if _under(denied_root, lexical) or _under(denied_root, resolved):
+        if _under_lexical(denied_root, lexical) or _under(denied_root, resolved):
             raise ArtifactError("path is in a denied workspace or host location")
 
-    roots = artifact_allowed_roots(ws)
-    lexical_roots = [root for root in roots if _under(root, lexical)]
-    resolved_roots = [root for root in roots if _under(root, resolved)]
+    root_pairs = _artifact_allowed_root_pairs(ws)
+    lexical_roots = [
+        resolved_root
+        for raw_root, resolved_root in root_pairs
+        if _under_lexical(raw_root, lexical) or _under_lexical(resolved_root, lexical)
+    ]
+    resolved_roots = [
+        resolved_root
+        for _raw_root, resolved_root in root_pairs
+        if _under(resolved_root, resolved)
+    ]
+    ws_dir = Path(ws.dir)
+    try:
+        ws_dir_resolved = ws_dir.expanduser().resolve(strict=False)
+    except (OSError, RuntimeError):
+        ws_dir_resolved = ws_dir.expanduser().absolute()
+    lexical_in_ws = _under_lexical(ws_dir, lexical) or _under_lexical(ws_dir_resolved, lexical)
+    resolved_in_ws = _under(ws_dir, resolved)
+
     if not lexical_roots:
         raise ArtifactError("path is outside allowed artifact roots")
     if not resolved_roots:
-        if _under(Path(ws.dir), lexical) and not _under(Path(ws.dir), resolved):
+        if lexical_in_ws and not resolved_in_ws:
             raise ArtifactError("symlink escape outside workspace")
         raise ArtifactError("symlink escape outside artifact root")
 
@@ -214,7 +257,7 @@ def _validate_source_path(path: str | Path, ws: Any) -> tuple[Path, Path]:
     # separately configured workdir.
     if lexical_roots[0] != resolved_roots[0]:
         raise ArtifactError("symlink escape outside artifact root")
-    if _under(Path(ws.dir), lexical) and not _under(Path(ws.dir), resolved):
+    if lexical_in_ws and not resolved_in_ws:
         raise ArtifactError("symlink escape outside workspace")
     return lexical, resolved
 

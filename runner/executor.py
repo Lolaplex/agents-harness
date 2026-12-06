@@ -443,15 +443,14 @@ def execute_job(
                 env=job_env,
             )
             exit_code = proc.returncode
-            stdout_text = redact_tool_output(proc.stdout.strip())
-            stderr_text = redact_tool_output(proc.stderr.strip())
-            if job_workspace is not None and stdout_text:
+            raw_stdout = proc.stdout.strip()
+            if job_workspace is not None and raw_stdout:
                 try:
                     from .artifacts import ARTIFACT_MARKER, extract_cli_artifacts
 
-                    if ARTIFACT_MARKER in stdout_text:
-                        stdout_text, artifact_refs = extract_cli_artifacts(
-                            stdout_text,
+                    if ARTIFACT_MARKER in raw_stdout:
+                        raw_stdout, artifact_refs = extract_cli_artifacts(
+                            raw_stdout,
                             ws=job_workspace,
                             module=name,
                             tool=name,
@@ -460,6 +459,8 @@ def execute_job(
                         )
                 except Exception as exc:
                     print(f"[!] '{name}' artifact extraction failed: {exc}", file=sys.stderr)
+            stdout_text = redact_tool_output(raw_stdout)
+            stderr_text = redact_tool_output(proc.stderr.strip())
 
             if exit_code != expected_exit:
                 status = "FAILED"
