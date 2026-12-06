@@ -18,10 +18,13 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone, tzinfo
+import inspect
 import json
 import os
 from pathlib import Path
 import re
+import shlex
+import subprocess
 import sys
 import threading
 import uuid
@@ -38,6 +41,7 @@ _STATE_NAME = "tick-state.json"
 _LOCK_NAME = "tick.lock"
 _PROCESS_LOCK = threading.Lock()
 _routine_handler: Optional[Callable[[Dict[str, Any]], Any]] = None
+_failure_handler: Optional[Callable[..., None]] = None
 
 
 def dynamic_schedules_dir(workspace: "Workspace | None" = None) -> Path:
@@ -76,6 +80,15 @@ def register_routine_handler(
     """Host processes register this. The harness does not run routine prompts itself."""
     global _routine_handler
     _routine_handler = handler
+    return handler
+
+
+def register_failure_handler(
+    handler: Optional[Callable[..., None]],
+) -> Optional[Callable[..., None]]:
+    """Host processes register one channel-agnostic schedule failure hook."""
+    global _failure_handler
+    _failure_handler = handler
     return handler
 
 
@@ -808,6 +821,89 @@ def _log_schedule_failure(name: str, result: Dict[str, Any]) -> None:
     print(f"[-] schedule '{name}' {status} (exit {code}){detail}", file=sys.stderr)
 
 
+def _failure_handler_accepts_workspace(handler: Callable[..., None]) -> bool:
+    try:
+        params = list(inspect.signature(handler).parameters.values())
+    except (TypeError, ValueError):
+        return True
+    if any(param.kind == inspect.Parameter.VAR_POSITIONAL for param in params):
+        return True
+    positional = [
+        param
+        for param in params
+        if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 3
+
+
+def _emit_schedule_failure(schedule: Dict[str, Any], result: Dict[str, Any], ws: "Workspace") -> None:
+    """Best-effort failure notification. Channel selection belongs to the host."""
+    name = str(schedule.get("name") or "")
+    handler = _failure_handler
+    if handler is not None:
+        try:
+            if _failure_handler_accepts_workspace(handler):
+                handler(schedule, result, ws)
+            else:
+                handler(schedule, result)
+        except Exception as exc:
+            print(f"[!] schedule failure handler for '{name}' failed: {exc}", file=sys.stderr)
+        return
+
+    raw_cmd = os.environ.get("AGENTS_SCHEDULE_FAILURE_CMD", "").strip()
+    if not raw_cmd:
+        return
+    try:
+        argv = shlex.split(raw_cmd, posix=(os.name != "nt"))
+    except ValueError as exc:
+        print(f"[!] schedule failure command for '{name}' parse failed: {exc}", file=sys.stderr)
+        return
+    if os.name == "nt":
+        argv = [
+            item[1:-1] if len(item) >= 2 and item[0] == item[-1] and item[0] in "\"'" else item
+            for item in argv
+        ]
+    if not argv:
+        return
+
+    exit_code = result.get("exit_code")
+    stderr_tail = str(result.get("stderr_tail") or "")
+    if len(stderr_tail) > 4000:
+        stderr_tail = stderr_tail[-4000:]
+    env = dict(os.environ)
+    env.update(
+        {
+            "AGENTS_FAILURE_SCHEDULE": name,
+            "AGENTS_FAILURE_STATUS": str(result.get("status") or "FAILED"),
+            "AGENTS_FAILURE_EXIT_CODE": "" if exit_code is None else str(exit_code),
+            "AGENTS_FAILURE_STDERR": stderr_tail,
+            "AGENTS_FAILURE_WORKSPACE": str(
+                getattr(ws, "id", "") or getattr(ws, "root", "") or getattr(ws, "dir", "") or ""
+            ),
+        }
+    )
+    kwargs: Dict[str, Any] = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        proc = subprocess.run(
+            argv,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+            env=env,
+            **kwargs,
+        )
+        if proc.returncode != 0:
+            print(
+                f"[!] schedule failure command for '{name}' exited {proc.returncode}",
+                file=sys.stderr,
+            )
+    except Exception as exc:
+        print(f"[!] schedule failure command for '{name}' failed: {exc}", file=sys.stderr)
+
+
 def _finalize(claimed: List[Dict[str, Any]], results: List[Dict[str, Any]], ws: "Workspace") -> None:
     """Drop claims for SKIPPED jobs. Remove finished one-shots. Keep failed results."""
     by_name = {str(row["schedule"]): row["result"] for row in results}
@@ -825,6 +921,10 @@ def _finalize(claimed: List[Dict[str, Any]], results: List[Dict[str, Any]], ws: 
         failed = status not in ("SUCCESS", "SKIPPED")
         if failed:
             _log_schedule_failure(name, result)
+            try:
+                _emit_schedule_failure(schedule, result, ws)
+            except Exception as exc:
+                print(f"[!] schedule failure hook for '{name}' failed: {exc}", file=sys.stderr)
             row["last_result"] = _last_result(result)
             dirty = True
         if status == "SKIPPED":
