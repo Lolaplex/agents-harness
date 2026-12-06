@@ -22,8 +22,15 @@ _SECRET_ENV_KEYS: tuple[str, ...] = (
 
 _MIN_ENV_SECRET_LEN = 6
 
+_SK_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])sk-(?:ant-api\d{2}-|ant-|proj-|or-v\d+-|live-)?"
+    r"(?:(?=[A-Za-z0-9_]{20,}(?![A-Za-z0-9_-]))[A-Za-z0-9_]+"
+    r"|(?=[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-]))[A-Za-z_-]*[0-9][A-Za-z0-9_-]*)"
+    r"(?![A-Za-z0-9_-])"
+)
+
 _PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"sk-[A-Za-z0-9_-]{8,}", re.IGNORECASE),
+    _SK_TOKEN_RE,
     re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE),
     re.compile(
         r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
