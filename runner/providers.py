@@ -560,6 +560,25 @@ MODELS_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
 MODELS_MAX_COUNT = 1000
 
 
+def _manifest_headers(manifest: dict[str, Any]) -> dict[str, str]:
+    """Optional static HTTP headers from a provider manifest (e.g. anthropic-version)."""
+    raw = manifest.get("headers")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            continue
+        name = k.strip()
+        val = v.strip()
+        if not name or not val or "\r" in name or "\n" in name or "\r" in val or "\n" in val:
+            continue
+        if name.lower() in ("authorization", "content-type", "host", "content-length"):
+            continue
+        out[name] = val
+    return out
+
+
 def fetch_openai_compat_models(manifest: dict[str, Any], timeout: float = 8) -> list[str]:
     """Fetch model ids from an OpenAI-compatible ``GET /models`` endpoint.
 
@@ -579,7 +598,7 @@ def fetch_openai_compat_models(manifest: dict[str, Any], timeout: float = 8) -> 
     key = resolve_secret(manifest.get("key_env") or "LLM_API_KEY") or str(
         manifest.get("api_key") or ""
     )
-    headers = {}
+    headers = _manifest_headers(manifest)
     if key:
         headers["Authorization"] = f"Bearer {key}"
     http_req = urllib.request.Request(url, headers=headers, method="GET")
@@ -714,7 +733,8 @@ class OpenAICompatProvider:
 
         def send(payload_body: dict[str, Any]) -> CompletionResult:
             payload = json.dumps(payload_body).encode("utf-8")
-            headers = {"Content-Type": "application/json"}
+            headers = _manifest_headers(self.manifest)
+            headers["Content-Type"] = "application/json"
             if key:
                 headers["Authorization"] = f"Bearer {key}"
             http_req = urllib.request.Request(

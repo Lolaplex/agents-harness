@@ -279,6 +279,7 @@ class TestFetchOpenAICompatModels(unittest.TestCase):
             seen["url"] = req.full_url
             seen["method"] = req.get_method()
             seen["authorization"] = req.get_header("Authorization")
+            seen["headers"] = {k.lower(): v for k, v in req.header_items()}
             seen["timeout"] = timeout
             return _FakeResponse(body)
 
@@ -403,12 +404,34 @@ class TestFetchOpenAICompatModels(unittest.TestCase):
                 fetch_openai_compat_models(manifest)
         self.assertNotIn(secret, str(caught.exception))
 
+    def test_forwards_manifest_headers_without_overriding_auth(self):
+        body = json.dumps({"data": [{"id": "claude-sonnet-4-20250514"}]}).encode("utf-8")
+        result, seen = self._fetch(
+            body,
+            {
+                "name": "anthropic",
+                "url": "https://api.anthropic.com/v1",
+                "key_env": "ANTHROPIC_API_KEY",
+                "headers": {
+                    "anthropic-version": "2023-06-01",
+                    "Authorization": "Bearer spoofed",
+                },
+            },
+            {"ANTHROPIC_API_KEY": "sk-ant-real"},
+        )
+        self.assertEqual(result, ["claude-sonnet-4-20250514"])
+        self.assertEqual(seen["headers"].get("anthropic-version"), "2023-06-01")
+        self.assertEqual(seen["authorization"], "Bearer sk-ant-real")
+
 
 class TestFirstClassProviderManifests(unittest.TestCase):
     def test_registry_manifests_load_and_preserve_schema_fields(self):
         rows = list_providers(PROVIDERS_DIR)
         by_name = {str(row["name"]): row for row in rows}
         expected = {
+            "anthropic": (
+                "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", True,
+                "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "Anthropic"),
             "openrouter": (
                 "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", True,
                 "OPENROUTER_BASE_URL", "OPENROUTER_MODEL", "OpenRouter"),
@@ -441,6 +464,10 @@ class TestFirstClassProviderManifests(unittest.TestCase):
                 self.assertIs(row["auto_discover"], True)
                 self.assertEqual(row["first_byte_sec"], 90)
                 self.assertEqual(row["idle_sec"], 20)
+        self.assertEqual(
+            by_name["anthropic"].get("headers"),
+            {"anthropic-version": "2023-06-01"},
+        )
 
     def test_openai_default_legacy_env_shim_unchanged(self):
         rows = list_providers(PROVIDERS_DIR)
