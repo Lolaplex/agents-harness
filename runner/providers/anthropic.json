@@ -1,0 +1,21 @@
+{
+  "name": "anthropic",
+  "kind": "openai_compat",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "chat.completions",
+  "rests_on": "Anthropic Claude OpenAI-compatible chat completions; streams. idle_sec is token silence, not a generation cap.",
+  "expected_exit": 0,
+  "first_byte_sec": 90,
+  "idle_sec": 20,
+  "label": "Anthropic",
+  "url": "https://api.anthropic.com/v1",
+  "url_env": "ANTHROPIC_BASE_URL",
+  "key_env": "ANTHROPIC_API_KEY",
+  "key_required": true,
+  "model_env": "ANTHROPIC_MODEL",
+  "headers": {
+    "anthropic-version": "2023-06-01"
+  },
+  "auto_discover": true
+}
