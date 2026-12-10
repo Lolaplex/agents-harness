@@ -183,16 +183,25 @@ def _turn_actor(args: argparse.Namespace, resolved: Any, *, role: str) -> dict[s
     # Local channels (web/repl/http) carry no real display name — the wire
     # echoes the raw user id. Stamp the canonical profile name so recorded
     # events render it instead of "USER". A display_name that differs from
-    # the subject is provider-supplied (Telegram/Discord) and stays.
+    # the subject is provider-supplied (Telegram/Discord) and stays —
+    # unless the resolved record's DID matches the profile DID, which is
+    # the same-human proof: the canonical name wins there too.
     existing = actor.get("display_name", "")
-    if (not existing or existing == actor.get("subject")) and not _room_mode(args):
+    if not _room_mode(args) and (
+        not existing
+        or existing == actor.get("subject")
+        or getattr(resolved.user, "did", "")
+    ):
         try:
             from .user_profile import load_user_profile
 
-            display = (load_user_profile().get("display") or "").strip()
+            profile = load_user_profile()
         except Exception:  # noqa: BLE001
-            display = ""
-        if display:
+            profile = {}
+        display = (profile.get("display") or "").strip()
+        record_did = str(getattr(resolved.user, "did", "") or "")
+        same_person = bool(record_did) and record_did == (profile.get("did") or "")
+        if display and (not existing or existing == actor.get("subject") or same_person):
             actor["display_name"] = display
     return actor
 

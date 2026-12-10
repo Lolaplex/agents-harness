@@ -116,6 +116,51 @@ class TestChatRoomLoop(unittest.TestCase):
             user_row = next(r for r in rows if r.get("type") == "message" and r.get("metadata", {}).get("role") == "user")
             self.assertEqual(user_row["metadata"]["actor"]["display_name"], "Fabian")
 
+    def test_did_bound_actor_gets_canonical_name_over_provider_display(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            env = self._ws_env(root)
+            (root / "identity.json").write_text(
+                json.dumps(
+                    {
+                        "users": {
+                            "u_op": {
+                                "id": "u_op",
+                                "aliases": ["telegram:12345"],
+                                "did": "did:key:z6Mkop",
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ws_mem = root / "host" / "workspaces" / "ws-a" / "memory"
+            (ws_mem / "USER.md").write_text(
+                "# Agent profile\n\n## Who\n- Name: Fabian\n- DID: did:key:z6Mkop\n",
+                encoding="utf-8",
+            )
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env, clear=True):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = loop_main(
+                        [
+                            "--channel", "telegram",
+                            "--user", "12345",
+                            "--new-session",
+                            "--message", "hello",
+                            "--complete",
+                            "--provider", "echo",
+                            "--deliver", "buffered",
+                            "--actor-json",
+                            json.dumps({"kind": "user", "provider": "telegram", "subject": "12345", "display_name": "Fabian Cypoe"}),
+                        ]
+                    )
+            self.assertEqual(rc, 0, err.getvalue())
+            rows = _trace_rows(root)
+            user_row = next(r for r in rows if r.get("type") == "message" and r.get("metadata", {}).get("role") == "user")
+            # DID-match proves same human — canonical name wins over the provider string.
+            self.assertEqual(user_row["metadata"]["actor"]["display_name"], "Fabian")
+
     def test_room_mode_turn_never_stamps_host_profile_name(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
