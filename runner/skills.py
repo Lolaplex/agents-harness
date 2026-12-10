@@ -17,17 +17,33 @@ if TYPE_CHECKING:
 
 
 def skill_dirs(workspace: "Workspace | None" = None) -> list[Path]:
+    override = bool(os.environ.get("AGENTS_SKILLS_DIR", "").strip())
     if workspace is not None:
+        ws = workspace
         primary = workspace.skills
     else:
         raw = os.environ.get("AGENTS_SKILLS_DIR", "").strip()
         if raw:
             primary = Path(raw).expanduser()
+            ws = None
         else:
             from agents_workspace import Workspace
 
-            primary = Workspace.from_env().skills
-    dirs = [primary]
+            ws = Workspace.from_env()
+            primary = ws.skills
+    dirs: list[Path] = []
+    if ws is not None and not override:
+        # Solo workspaces layer the user-plane skills BEFORE the workspace
+        # skills so a workspace skill overrides a user skill on name
+        # collision. Shared workspaces never see user skills.
+        shared = bool(
+            callable(getattr(ws, "is_shared", None)) and ws.is_shared()
+        )
+        if not shared:
+            user_skills = _user_plane_skills(ws)
+            if user_skills is not None and user_skills.is_dir():
+                dirs.append(user_skills)
+    dirs.append(primary)
     extra = os.environ.get("AGENTS_SKILLS_EXTRA", "").strip()
     if extra:
         for part in extra.split(os.pathsep):
@@ -35,6 +51,32 @@ def skill_dirs(workspace: "Workspace | None" = None) -> list[Path]:
             if part:
                 dirs.append(Path(part).expanduser())
     return dirs
+
+
+def _user_plane_skills(ws) -> "Path | None":
+    """Initialized user-plane skills dir for a solo workspace, or None."""
+    try:
+        raw_dir = os.environ.get("AGENTS_USER_DIR", "").strip()
+        if raw_dir:
+            udir = Path(raw_dir).expanduser()
+            if (udir / "user.json").is_file():
+                return udir / "skills"
+            return None
+        host = getattr(ws, "host", None)
+        if host is None or not callable(getattr(host, "owner_user_id", None)):
+            return None
+        raw_user = os.environ.get("AGENTS_USER", "").strip()
+        if raw_user and callable(getattr(host, "resolve_user", None)):
+            try:
+                return host.resolve_user(raw_user, create=False).skills
+            except Exception:
+                return None
+        uid = host.owner_user_id(create=False)
+        if uid and host.user_exists(uid):
+            return host.user(uid).skills
+    except Exception:
+        return None
+    return None
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:

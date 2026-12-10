@@ -78,7 +78,10 @@ def render_memory_rules(
         return ""
     key = (project or "").strip()
     if workspace is not None:
-        key = f"{getattr(workspace, 'dir', '')}:{key}"
+        shared = bool(
+            callable(getattr(workspace, "is_shared", None)) and workspace.is_shared()
+        )
+        key = f"{getattr(workspace, 'dir', '')}:{'shared' if shared else 'solo'}:{key}"
     if not refresh and key in _cache:
         return _cache[key]
     if workspace is not None:

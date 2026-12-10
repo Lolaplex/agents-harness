@@ -15,8 +15,19 @@
       "query": {
         "type": "string",
         "description": "Lexical query over the markdown vault"
+      },
+      "scope": {
+        "type": "string",
+        "enum": [
+          "workspace",
+          "user",
+          "project"
+        ],
+        "description": "Optional memory plane filter. Default searches workspace + user memory on solo workspaces (workspace only on shared workspaces). Pass 'workspace', 'user', or 'project' to restrict."
       }
     },
-    "required": ["query"]
+    "required": [
+      "query"
+    ]
   }
 }

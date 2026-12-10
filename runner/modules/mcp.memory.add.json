@@ -31,6 +31,15 @@
       "collection": {
         "type": "string",
         "description": "Optional note collection"
+      },
+      "scope": {
+        "type": "string",
+        "enum": [
+          "workspace",
+          "user",
+          "project"
+        ],
+        "description": "Memory plane. Default: workspace inside a workspace turn, user store standalone. Use 'user' explicitly for personal preferences/profile facts; 'project' for repo-scoped memory."
       }
     },
     "required": [
