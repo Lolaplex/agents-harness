@@ -11,6 +11,7 @@ from runner.providers import (
     PROVIDERS_DIR,
     CompletionRequest,
     OpenAICompatProvider,
+    _hoist_system,
     consume_sse,
     fetch_openai_compat_models,
     get_provider,
@@ -178,6 +179,56 @@ def _http_error(code: int, retry_after: str | None = None):
     return urllib.error.HTTPError(
         "https://api.example/v1/chat/completions", code, "err", hdrs,
         io.BytesIO(b'{"error":"busy"}'))
+
+
+class TestHoistSystem(unittest.TestCase):
+    """Strict jinja templates (llama.cpp) reject any system entry that is
+    not at index 0 — the loop appends clock/recall system blocks after
+    assembled history, so the provider folds them into messages[0]."""
+
+    def test_folds_trailing_systems_into_first(self):
+        msgs = [
+            {"role": "system", "content": "prompt"},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+            {"role": "system", "content": "<clock>t</clock>"},
+            {"role": "system", "content": "recall"},
+            {"role": "user", "content": "again"},
+        ]
+        out = _hoist_system(msgs)
+        self.assertEqual(out[0]["role"], "system")
+        self.assertEqual(out[0]["content"], "prompt\n\n<clock>t</clock>\n\nrecall")
+        self.assertEqual([m["role"] for m in out],
+                         ["system", "user", "assistant", "user"])
+
+    def test_no_system_passthrough(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        self.assertIs(_hoist_system(msgs), msgs)
+
+    def test_complete_posts_hoisted_messages(self):
+        prov = OpenAICompatProvider(
+            {"name": "p", "url": "https://api.example/v1", "model": "m",
+             "key_env": "HOIST_TEST_KEY"}, _warn_plaintext=False)
+        bodies = []
+
+        def fake_urlopen(req, timeout=None):
+            bodies.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResponse(json.dumps(
+                {"choices": [{"message": {"content": "ok"}}]}).encode("utf-8"))
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            prov.complete(CompletionRequest(
+                messages=[
+                    {"role": "system", "content": "s"},
+                    {"role": "user", "content": "u1"},
+                    {"role": "system", "content": "clock"},
+                    {"role": "user", "content": "u2"},
+                ],
+                extra={"stream": False}))
+        sent = bodies[0]["messages"]
+        self.assertEqual([m["role"] for m in sent],
+                         ["system", "user", "user"])
+        self.assertEqual(sent[0]["content"], "s\n\nclock")
 
 
 class TestProviderRetries(unittest.TestCase):

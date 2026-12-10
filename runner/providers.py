@@ -643,6 +643,24 @@ def fetch_openai_compat_models(manifest: dict[str, Any], timeout: float = 8) -> 
     return models
 
 
+def _hoist_system(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fold every system-role entry into a single leading system message.
+
+    Strict chat templates (llama.cpp jinja, e.g. heretic model cards)
+    raise 'System message must be at the beginning' when any system entry
+    follows history — the loop appends clock/recall/tool-history system
+    blocks after assembled turns, so turn 2+ 500s on those servers.
+    Order of non-system messages is preserved; content joins with a blank
+    line. No system entries → the list passes through untouched.
+    """
+    sys_parts = [str(m.get("content") or "") for m in messages
+                 if m.get("role") == "system"]
+    if not sys_parts:
+        return messages
+    rest = [m for m in messages if m.get("role") != "system"]
+    return [{"role": "system", "content": "\n\n".join(sys_parts)}, *rest]
+
+
 class OpenAICompatProvider:
     kind = "openai_compat"
 
@@ -681,7 +699,11 @@ class OpenAICompatProvider:
         stream = True
         if req.extra and "stream" in req.extra:
             stream = bool(req.extra["stream"])
-        body: dict[str, Any] = {"model": model, "messages": req.messages, "stream": stream}
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": _hoist_system(req.messages),
+            "stream": stream,
+        }
         extra = dict(req.extra or {})
         extra.pop("stream", None)
 
