@@ -180,6 +180,20 @@ def _turn_actor(args: argparse.Namespace, resolved: Any, *, role: str) -> dict[s
     canonical = str(getattr(getattr(resolved, "user", None), "id", "") or "")
     if canonical:
         actor.setdefault("user_id", canonical)
+    # Local channels (web/repl/http) carry no real display name — the wire
+    # echoes the raw user id. Stamp the canonical profile name so recorded
+    # events render it instead of "USER". A display_name that differs from
+    # the subject is provider-supplied (Telegram/Discord) and stays.
+    existing = actor.get("display_name", "")
+    if (not existing or existing == actor.get("subject")) and not _room_mode(args):
+        try:
+            from .user_profile import load_user_profile
+
+            display = (load_user_profile().get("display") or "").strip()
+        except Exception:  # noqa: BLE001
+            display = ""
+        if display:
+            actor["display_name"] = display
     return actor
 
 

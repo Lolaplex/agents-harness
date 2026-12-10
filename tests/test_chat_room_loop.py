@@ -82,6 +82,65 @@ class TestChatRoomLoop(unittest.TestCase):
             self.assertEqual(user_row["origin_class"], "first_party")
             self.assertEqual(user_row["producer"], "runner.loop")
 
+    def _ws_env(self, root: Path) -> dict[str, str]:
+        env = _env(root)
+        env["AGENTS_WORKSPACE"] = "ws-a"
+        with patch.dict(os.environ, env, clear=True):
+            from agents_workspace import Host
+
+            ws_mem = Host.from_env().create("ws-a").memory
+            ws_mem.mkdir(parents=True, exist_ok=True)
+            (ws_mem / "USER.md").write_text("# Agent profile\n\n## Who\n- Name: Fabian\n", encoding="utf-8")
+        return env
+
+    def test_local_turn_stamps_workspace_profile_name_on_actor(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            env = self._ws_env(root)
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env, clear=True):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = loop_main(
+                        [
+                            "--channel", "web",
+                            "--user", "me",
+                            "--new-session",
+                            "--message", "hello",
+                            "--complete",
+                            "--provider", "echo",
+                            "--deliver", "buffered",
+                        ]
+                    )
+            self.assertEqual(rc, 0, err.getvalue())
+            rows = _trace_rows(root)
+            user_row = next(r for r in rows if r.get("type") == "message" and r.get("metadata", {}).get("role") == "user")
+            self.assertEqual(user_row["metadata"]["actor"]["display_name"], "Fabian")
+
+    def test_room_mode_turn_never_stamps_host_profile_name(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            env = self._ws_env(root)
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env, clear=True):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = loop_main(
+                        [
+                            "--channel", "discord",
+                            "--user", "111",
+                            "--new-session",
+                            "--conversation", "discord:g1:c1",
+                            "--room-mode",
+                            "--message", "hi",
+                            "--complete",
+                            "--provider", "echo",
+                            "--deliver", "buffered",
+                        ]
+                    )
+            self.assertEqual(rc, 0, err.getvalue())
+            rows = _trace_rows(root)
+            user_row = next(r for r in rows if r.get("type") == "message" and r.get("metadata", {}).get("role") == "user")
+            self.assertNotIn("display_name", user_row["metadata"]["actor"])
+
     def test_two_room_members_share_one_session_but_keep_distinct_users(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
