@@ -228,7 +228,11 @@ class TestHoistSystem(unittest.TestCase):
         sent = bodies[0]["messages"]
         self.assertEqual([m["role"] for m in sent],
                          ["system", "user", "user"])
-        self.assertEqual(sent[0]["content"], "s\n\nclock")
+        # Trailing dynamic system blocks fold onto the following user message so
+        # messages[0] stays static for LLM prompt prefix caching while still
+        # avoiding mid-conversation system roles on strict jinja templates.
+        self.assertEqual(sent[0]["content"], "s")
+        self.assertEqual(sent[-1]["content"], "clock\n\nu2")
 
 
 class TestProviderRetries(unittest.TestCase):

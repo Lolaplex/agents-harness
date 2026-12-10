@@ -961,38 +961,146 @@ def _open_wire(spec: dict[str, Any]) -> Any:
     return _HttpWire(url, header_map)
 
 
+import atexit
+
+_STDIO_POOL_LOCK = threading.Lock()
+_STDIO_POOL: dict[str, tuple[threading.Lock, _StdioWire, Any, float]] = {}
+_STDIO_POOL_IDLE_SEC = 120.0
+
+
+def _stdio_pool_key(spec: dict[str, Any]) -> str:
+    env_items = sorted((str(k), str(v)) for k, v in (spec.get("env") or {}).items()) if isinstance(spec.get("env"), dict) else []
+    payload = {
+        "command": str(spec.get("command") or ""),
+        "args": [str(item) for item in (spec.get("args") or [])],
+        "env": env_items,
+    }
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False)
+
+
+def close_mcp_wire_pool() -> None:
+    """Shut down all pooled stdio MCP server subprocesses cleanly."""
+    with _STDIO_POOL_LOCK:
+        entries = list(_STDIO_POOL.values())
+        _STDIO_POOL.clear()
+    for _lock, wire, _init, _ts in entries:
+        try:
+            wire.close()
+        except Exception:
+            pass
+
+
+atexit.register(close_mcp_wire_pool)
+
+
 def _wire_session(spec: dict[str, Any], fn: Any) -> Any:
     """Synchronous session over the stdlib wire: initialize handshake, run
-    fn(session), close. `session` exposes list_tools()/call_tool() returning
-    plain dicts."""
-    wire = _open_wire(spec)
+    fn(session). Stdio sessions are pooled per spec inside the running process
+    so consecutive MCP tool calls avoid repeating spawn + initialize + kill."""
     timeout = _connect_timeout()
+    is_stdio = bool(spec.get("command"))
+    pool_enabled = is_stdio and os.environ.get("AGENTS_MCP_POOL", "1").strip().lower() not in ("0", "false", "no", "off")
 
     class _Session:
+        def __init__(self, wire: Any, init_res: Any) -> None:
+            self._wire = wire
+            self.initialize_result = init_res
+
         def list_tools(self) -> list[dict[str, Any]]:
-            result = wire.request("tools/list", {}, timeout)
+            result = self._wire.request("tools/list", {}, timeout)
             tools = result.get("tools")
             return [t for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
 
         def call_tool(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
-            return wire.request("tools/call", {"name": tool, "arguments": arguments}, timeout)
+            return self._wire.request("tools/call", {"name": tool, "arguments": arguments}, timeout)
 
-    try:
-        initialize_result = wire.request(
-            "initialize",
-            {
-                "protocolVersion": _PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": dict(_CLIENT_INFO),
-            },
-            timeout,
-        )
-        wire.notify("notifications/initialized")
-        session = _Session()
-        session.initialize_result = initialize_result
-        return fn(session)
-    finally:
-        wire.close()
+    def _open_initialized() -> tuple[Any, Any]:
+        wire = _open_wire(spec)
+        try:
+            init_res = wire.request(
+                "initialize",
+                {
+                    "protocolVersion": _PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": dict(_CLIENT_INFO),
+                },
+                timeout,
+            )
+            wire.notify("notifications/initialized")
+            return wire, init_res
+        except Exception:
+            wire.close()
+            raise
+
+    if not pool_enabled:
+        wire, init_res = _open_initialized()
+        try:
+            return fn(_Session(wire, init_res))
+        finally:
+            wire.close()
+
+    key = _stdio_pool_key(spec)
+    now = time.monotonic()
+    reused = False
+    entry_lock: threading.Lock
+    wire: Any = None
+    init_res: Any = None
+    with _STDIO_POOL_LOCK:
+        existing = _STDIO_POOL.get(key)
+        if existing is not None:
+            entry_lock, existing_wire, existing_init, last_used = existing
+            alive = existing_wire._proc.poll() is None and (now - last_used) <= _STDIO_POOL_IDLE_SEC
+            if alive:
+                wire = existing_wire
+                init_res = existing_init
+                reused = True
+            else:
+                _STDIO_POOL.pop(key, None)
+                try:
+                    existing_wire.close()
+                except Exception:
+                    pass
+                entry_lock = threading.Lock()
+        else:
+            entry_lock = threading.Lock()
+
+    with entry_lock:
+        if not reused:
+            wire, init_res = _open_initialized()
+            with _STDIO_POOL_LOCK:
+                _STDIO_POOL[key] = (entry_lock, wire, init_res, time.monotonic())
+        try:
+            res = fn(_Session(wire, init_res))
+            with _STDIO_POOL_LOCK:
+                if key in _STDIO_POOL and _STDIO_POOL[key][1] is wire:
+                    _STDIO_POOL[key] = (entry_lock, wire, init_res, time.monotonic())
+            return res
+        except _WireError:
+            with _STDIO_POOL_LOCK:
+                if key in _STDIO_POOL and _STDIO_POOL[key][1] is wire:
+                    _STDIO_POOL.pop(key, None)
+            try:
+                wire.close()
+            except Exception:
+                pass
+            if not reused:
+                raise
+            # One transparent retry on a freshly spawned stdio server if the
+            # pooled server exited between calls.
+            wire2, init2 = _open_initialized()
+            with _STDIO_POOL_LOCK:
+                _STDIO_POOL[key] = (entry_lock, wire2, init2, time.monotonic())
+            try:
+                return fn(_Session(wire2, init2))
+            except Exception:
+                with _STDIO_POOL_LOCK:
+                    if key in _STDIO_POOL and _STDIO_POOL[key][1] is wire2:
+                        _STDIO_POOL.pop(key, None)
+                try:
+                    wire2.close()
+                except Exception:
+                    pass
+                raise
 
 
 class _SessionInfo:

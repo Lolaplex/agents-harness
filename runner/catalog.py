@@ -15,13 +15,43 @@ import importlib.util
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 CACHE_VERSION = 3
 DEFAULT_TTL_SEC = 300.0
-_CACHE_MEM: dict[str, Any] = {"key": None, "fetched_at": 0.0, "modules": []}
+_CACHE_MEM: dict[str, Any] = {"key": None, "fast_sig": None, "checked_at": 0.0, "fetched_at": 0.0, "modules": []}
+_CACHE_LOCK = threading.Lock()
+_REFRESH_INFLIGHT: set[str] = set()
+_FAST_MEM_TTL_SEC = 2.0
+
+
+def _read_disk_cache_any(path: Path | None, key: str) -> tuple[list[dict[str, Any]] | None, bool]:
+    """Return ``(modules, is_fresh)`` when a key-matching disk snapshot exists."""
+    if path is None:
+        return None, False
+    ttl = cache_ttl()
+    if ttl == 0:
+        return None, False
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None, False
+    if not isinstance(raw, dict) or raw.get("version") != CACHE_VERSION:
+        return None, False
+    if raw.get("key") != key:
+        return None, False
+    modules = raw.get("modules")
+    if not isinstance(modules, list):
+        return None, False
+    try:
+        fetched = float(raw.get("fetched_at") or 0.0)
+    except (TypeError, ValueError):
+        return None, False
+    fresh = ttl < 0 or (time.time() - fetched) <= ttl
+    return [dict(m) for m in modules if isinstance(m, dict)], fresh
 
 
 def _host_dir() -> Path:
@@ -267,33 +297,94 @@ def cached_catalog_modules(
 ) -> list[dict[str, Any]]:
     """Return a fresh-enough catalog snapshot, loading live only on a miss.
 
-    A hit returns before ``loader`` runs, so no help-json subprocesses or MCP
-    server sessions are started during prompt assembly.
+    Checks the intra-turn in-memory fast window before re-hashing the
+    filesystem and probing ``find_spec``, and serves stale-while-revalidate
+    when a key-matching disk snapshot ages past TTL so user turns never block
+    for 3–6 seconds on subprocess probes.
     """
     dirs = list(module_dirs)
+    pkgs = tuple(sorted(set(probed_packages)))
     path = catalog_cache_path(workspace)
-    key = catalog_fingerprint(dirs, workspace=workspace, probed_packages=probed_packages)
     ttl = cache_ttl()
-    mem_key = f"{_canon(path)}|{key}"
-    if ttl != 0 and _CACHE_MEM.get("key") == mem_key:
-        fetched = float(_CACHE_MEM.get("fetched_at") or 0.0)
-        if time.time() - fetched <= ttl:
-            return copy.deepcopy(list(_CACHE_MEM.get("modules") or []))
+    now = time.time()
+    fast_sig = (_canon(path), tuple(_canon(d) for d in dirs), pkgs)
 
-    disk = _read_disk_cache(path, key)
-    if disk is not None:
-        _CACHE_MEM["key"] = mem_key
-        _CACHE_MEM["fetched_at"] = time.time()
-        _CACHE_MEM["modules"] = copy.deepcopy(disk)
+    if ttl != 0:
+        with _CACHE_LOCK:
+            if _CACHE_MEM.get("fast_sig") == fast_sig:
+                checked_at = float(_CACHE_MEM.get("checked_at") or 0.0)
+                fetched_at = float(_CACHE_MEM.get("fetched_at") or 0.0)
+                if (now - checked_at) <= _FAST_MEM_TTL_SEC and (ttl < 0 or (now - fetched_at) <= ttl):
+                    return [dict(m) for m in (_CACHE_MEM.get("modules") or ())]
+
+    key = catalog_fingerprint(dirs, workspace=workspace, probed_packages=pkgs)
+    mem_key = f"{_canon(path)}|{key}"
+    if ttl != 0:
+        with _CACHE_LOCK:
+            if _CACHE_MEM.get("key") == mem_key:
+                fetched = float(_CACHE_MEM.get("fetched_at") or 0.0)
+                if ttl < 0 or (now - fetched) <= ttl:
+                    _CACHE_MEM["fast_sig"] = fast_sig
+                    _CACHE_MEM["checked_at"] = now
+                    return [dict(m) for m in (_CACHE_MEM.get("modules") or ())]
+
+    disk, is_fresh = _read_disk_cache_any(path, key)
+    if disk is not None and is_fresh:
+        with _CACHE_LOCK:
+            _CACHE_MEM["key"] = mem_key
+            _CACHE_MEM["fast_sig"] = fast_sig
+            _CACHE_MEM["checked_at"] = now
+            _CACHE_MEM["fetched_at"] = now
+            _CACHE_MEM["modules"] = [dict(m) for m in disk]
+        return disk
+
+    if disk is not None and not is_fresh and ttl > 0:
+        # Stale-while-revalidate: return valid key-matching snapshot immediately
+        # and refresh asynchronously so user turns never stall on TTL expiry.
+        with _CACHE_LOCK:
+            _CACHE_MEM["key"] = mem_key
+            _CACHE_MEM["fast_sig"] = fast_sig
+            _CACHE_MEM["checked_at"] = now
+            _CACHE_MEM["fetched_at"] = now
+            _CACHE_MEM["modules"] = [dict(m) for m in disk]
+            should_spawn = mem_key not in _REFRESH_INFLIGHT
+            if should_spawn:
+                _REFRESH_INFLIGHT.add(mem_key)
+        if should_spawn:
+            def _bg_refresh() -> None:
+                try:
+                    fresh_mods = loader()
+                    post_k = catalog_fingerprint(dirs, workspace=workspace, probed_packages=pkgs)
+                    if post_k == key:
+                        snap = [dict(m) for m in fresh_mods]
+                        ts = time.time()
+                        with _CACHE_LOCK:
+                            _CACHE_MEM["key"] = mem_key
+                            _CACHE_MEM["fast_sig"] = fast_sig
+                            _CACHE_MEM["checked_at"] = ts
+                            _CACHE_MEM["fetched_at"] = ts
+                            _CACHE_MEM["modules"] = snap
+                        _write_disk_cache(path, key, snap)
+                except Exception:
+                    pass
+                finally:
+                    with _CACHE_LOCK:
+                        _REFRESH_INFLIGHT.discard(mem_key)
+
+            threading.Thread(target=_bg_refresh, daemon=True, name="catalog-refresh").start()
         return disk
 
     modules = loader()
-    post_key = catalog_fingerprint(dirs, workspace=workspace, probed_packages=probed_packages)
+    post_key = catalog_fingerprint(dirs, workspace=workspace, probed_packages=pkgs)
     if ttl != 0 and post_key == key:
-        snapshot = copy.deepcopy(modules)
-        _CACHE_MEM["key"] = mem_key
-        _CACHE_MEM["fetched_at"] = time.time()
-        _CACHE_MEM["modules"] = snapshot
+        snapshot = [dict(m) for m in modules]
+        ts = time.time()
+        with _CACHE_LOCK:
+            _CACHE_MEM["key"] = mem_key
+            _CACHE_MEM["fast_sig"] = fast_sig
+            _CACHE_MEM["checked_at"] = ts
+            _CACHE_MEM["fetched_at"] = ts
+            _CACHE_MEM["modules"] = snapshot
         _write_disk_cache(path, key, snapshot)
     return modules
 

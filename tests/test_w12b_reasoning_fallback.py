@@ -252,7 +252,8 @@ class TestFastTierTraceAssembly(unittest.TestCase):
                 )
 
         self.assertEqual(rc, 0)
-        self.assertEqual(len(calls), 1)
+        # Brand-new empty fast session skips redundant full-directory trace scans completely.
+        self.assertEqual(len(calls), 0)
 
 
 if __name__ == "__main__":

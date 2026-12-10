@@ -70,18 +70,39 @@ def _read_skill(path: Path) -> dict[str, Any] | None:
     }
 
 
+_SKILLS_CACHE: dict[tuple[str, ...], tuple[tuple[tuple[str, int], ...], list[dict[str, Any]]]] = {}
+
+
 def list_skills(workspace: "Workspace | None" = None) -> list[dict[str, Any]]:
     """Name, description, and path. Later directories override earlier names."""
-    found: dict[str, dict[str, Any]] = {}
-    for folder in skill_dirs(workspace):
+    folders = tuple(skill_dirs(workspace))
+    dir_key = tuple(str(f) for f in folders)
+    # Build lightweight mtime fingerprint across discovered SKILL.md files so
+    # repeated calls within a warm process skip re-reading every file on disk.
+    entries: list[tuple[Path, int]] = []
+    for folder in folders:
         if not folder.is_dir():
             continue
         for path in sorted(folder.glob("*/SKILL.md")):
-            row = _read_skill(path)
-            if row is None:
+            try:
+                mtime = path.stat().st_mtime_ns
+            except OSError:
                 continue
-            found[str(row["name"])] = row
-    return [found[key] for key in sorted(found)]
+            entries.append((path, mtime))
+    sig = tuple((str(p), m) for p, m in entries)
+    cached = _SKILLS_CACHE.get(dir_key)
+    if cached is not None and cached[0] == sig:
+        return [dict(r) for r in cached[1]]
+
+    found: dict[str, dict[str, Any]] = {}
+    for path, _mtime in entries:
+        row = _read_skill(path)
+        if row is None:
+            continue
+        found[str(row["name"])] = row
+    result = [found[key] for key in sorted(found)]
+    _SKILLS_CACHE[dir_key] = (sig, [dict(r) for r in result])
+    return result
 
 
 def load_skill(name: str, workspace: "Workspace | None" = None) -> str | None:
