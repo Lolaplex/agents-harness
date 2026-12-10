@@ -180,6 +180,29 @@ def _turn_actor(args: argparse.Namespace, resolved: Any, *, role: str) -> dict[s
     canonical = str(getattr(getattr(resolved, "user", None), "id", "") or "")
     if canonical:
         actor.setdefault("user_id", canonical)
+    # Local channels (web/repl/http) carry no real display name — the wire
+    # echoes the raw user id. Stamp the canonical profile name so recorded
+    # events render it instead of "USER". A display_name that differs from
+    # the subject is provider-supplied (Telegram/Discord) and stays —
+    # unless the resolved record's DID matches the profile DID, which is
+    # the same-human proof: the canonical name wins there too.
+    existing = actor.get("display_name", "")
+    if not _room_mode(args) and (
+        not existing
+        or existing == actor.get("subject")
+        or getattr(resolved.user, "did", "")
+    ):
+        try:
+            from .user_profile import load_user_profile
+
+            profile = load_user_profile()
+        except Exception:  # noqa: BLE001
+            profile = {}
+        display = (profile.get("display") or "").strip()
+        record_did = str(getattr(resolved.user, "did", "") or "")
+        same_person = bool(record_did) and record_did == (profile.get("did") or "")
+        if display and (not existing or existing == actor.get("subject") or same_person):
+            actor["display_name"] = display
     return actor
 
 
@@ -1642,7 +1665,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         # A shared room/workspace must not import one member's host-local
         # private profile. Speaker attribution travels on chat events;
         # runtime identity/aliases stay out.
-        profile = {"display": "", "work": "", "timezone": ""}
+        profile = {"display": "", "work": "", "timezone": "", "did": ""}
         timezone_name = ""
     speaker_profile: dict[str, str] = {}
     if ws_shared or room_mode:

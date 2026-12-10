@@ -56,7 +56,7 @@ def _user_plane_memory(ws) -> "Path | None":
 
 
 def _parse_who(text: str) -> dict[str, str]:
-    out = {"display": "", "work": "", "timezone": "", "language": "", "tone": ""}
+    out = {"display": "", "work": "", "timezone": "", "did": "", "language": "", "tone": ""}
     who = ""
     if "## Who" in text:
         who = text.split("## Who", 1)[1].split("##", 1)[0]
@@ -64,6 +64,10 @@ def _parse_who(text: str) -> dict[str, str]:
         m = re.match(r"^\s*-\s*Name:\s*(.+)\s*$", line)
         if m and not out["display"]:
             out["display"] = m.group(1).strip()
+            continue
+        m = re.match(r"^\s*-\s*DID:\s*(.+)\s*$", line, re.I)
+        if m:
+            out["did"] = m.group(1).strip()
             continue
         m = re.match(r"^\s*-\s*Work:\s*(.+)\s*$", line)
         if m and not out["work"]:
@@ -85,7 +89,7 @@ def _parse_who(text: str) -> dict[str, str]:
 
 def _read_profile_files(memory_dir: Path) -> dict[str, str]:
     """profile.md overrides USER.md field-by-field within one memory dir."""
-    base = {"display": "", "work": "", "timezone": "", "language": "", "tone": ""}
+    base = {"display": "", "work": "", "timezone": "", "did": "", "language": "", "tone": ""}
     path = memory_dir / "USER.md"
     if path.is_file():
         try:
@@ -111,7 +115,7 @@ def load_user_profile(workspace: "Workspace | None" = None) -> dict[str, str]:
     private USER.md. Solo workspaces search the user plane first, then the
     workspace memory (backwards-compat for unmigrated hosts).
     """
-    empty = {"display": "", "work": "", "timezone": ""}
+    empty = {"display": "", "work": "", "timezone": "", "did": ""}
     try:
         ws = workspace or Workspace.from_env()
     except Exception:
@@ -125,7 +129,7 @@ def load_user_profile(workspace: "Workspace | None" = None) -> dict[str, str]:
     ws_memory = getattr(ws, "memory", None)
     if ws_memory is not None and ws_memory not in candidates:
         candidates.append(ws_memory)
-    merged = {"display": "", "work": "", "timezone": "", "language": "", "tone": ""}
+    merged = {"display": "", "work": "", "timezone": "", "did": "", "language": "", "tone": ""}
     for memory_dir in candidates:
         parsed = _read_profile_files(memory_dir)
         for key, val in parsed.items():
@@ -137,6 +141,7 @@ def load_user_profile(workspace: "Workspace | None" = None) -> dict[str, str]:
         "display": merged["display"],
         "work": merged["work"],
         "timezone": merged["timezone"],
+        "did": merged["did"],
     }
     for key in ("language", "tone"):
         if merged.get(key):
