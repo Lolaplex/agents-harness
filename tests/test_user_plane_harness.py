@@ -99,7 +99,7 @@ class TestUserProfile(UserPlaneHarnessCase):
         self.write_user_memory(user, "USER.md", "## Who\n- Name: Owner\n- Work: Secret\n")
         ws = self.make_ws(shared=True)
         profile = load_user_profile(ws)
-        self.assertEqual(profile, {"display": "", "work": "", "timezone": ""})
+        self.assertEqual(profile, {"display": "", "work": "", "timezone": "", "did": ""})
 
 
 class TestSkillDirs(UserPlaneHarnessCase):
