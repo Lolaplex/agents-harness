@@ -534,6 +534,8 @@ def _augment_system(
     room_mode: bool = False,
     include_modules: bool = True,
     ambient: bool = False,
+    ws_shared: bool = False,
+    speaker_profile: "dict[str, str] | None" = None,
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
     chunks.append(FENCE_SYSTEM_NOTE)
@@ -549,6 +551,12 @@ def _augment_system(
         rules = memory_rules_prompt_block(project, workspace=workspace)
         if rules:
             chunks.append(rules)
+    if (ws_shared or room_mode) and speaker_profile:
+        from .user_profile import format_speaker_profile_block
+
+        speaker_block = format_speaker_profile_block(speaker_profile)
+        if speaker_block:
+            chunks.append(speaker_block)
     fast = turn_tier == "fast"
     if fast:
         chunks.append(FAST_TIER_NOTE)
@@ -1059,6 +1067,8 @@ def build_payload(
     speaker_label: str = "",
     allow_reactions: bool = False,
     ambient: bool = False,
+    ws_shared: bool = False,
+    speaker_profile: "dict[str, str] | None" = None,
 ) -> list[dict[str, Any]]:
     """system (cached) → history → clock → new user turn.
 
@@ -1074,6 +1084,8 @@ def build_payload(
         room_mode=room_mode,
         include_modules=include_modules,
         ambient=ambient,
+        ws_shared=ws_shared,
+        speaker_profile=speaker_profile,
     )
     user_content = render_user_content(user_message, attachments, vision=vision)
     if room_mode and speaker_label and user_content:
@@ -1613,6 +1625,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
     os.environ.setdefault("AGENTS_PARENT_SESSION", session)
     user_text = args.message or ""
     room_mode = _room_mode(args)
+    ws_shared = bool(
+        ws is not None
+        and callable(getattr(ws, "is_shared", None))
+        and ws.is_shared()
+    )
     profile = load_user_profile(ws)
     project = (args.project or "").strip()
     # agents-traces 0.1.2 dropped ``UserRecord.timezone``; the profile is the
@@ -1621,11 +1638,19 @@ def _main_impl(argv: list[str] | None = None) -> int:
     timezone_name = (identity_tz or profile.get("timezone") or "").strip()
     actor = _turn_actor(args, resolved, role="user")
     speaker_label = _speaker_label(actor) if room_mode else ""
-    if room_mode:
-        # A shared room must not import one member's host-local private profile.
-        # Speaker attribution travels on chat events; runtime identity/aliases stay out.
+    if room_mode or ws_shared:
+        # A shared room/workspace must not import one member's host-local
+        # private profile. Speaker attribution travels on chat events;
+        # runtime identity/aliases stay out.
         profile = {"display": "", "work": "", "timezone": ""}
         timezone_name = ""
+    speaker_profile: dict[str, str] = {}
+    if ws_shared or room_mode:
+        from .user_profile import load_speaker_profile
+
+        speaker_profile = load_speaker_profile(
+            ws, resolved.user.id or getattr(args, "user_id", "") or getattr(args, "user", "") or ""
+        )
 
     # Chat commands on session traces. They are ops, not user turns — the
     # command text is not recorded as a message.
@@ -1743,6 +1768,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
         session_events=session_events,
         room_mode=room_mode,
         speaker_label=speaker_label,
+        ws_shared=ws_shared,
+        speaker_profile=speaker_profile,
         allow_reactions=bool(args.conversation or args.chat_target),
         ambient=bool(getattr(args, "ambient", False)),
     )

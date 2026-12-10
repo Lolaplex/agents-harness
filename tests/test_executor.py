@@ -25,7 +25,7 @@ class TestWorkspaceJob(unittest.TestCase):
             )
             with patch.dict(
                 os.environ,
-                {"AGENTS_WORKSPACES_DIR": tmp, "AGENTS_TRACES_DIR": str(Path(tmp) / "traces")},
+                {"AGENTS_HOST_DIR": str(Path(tmp) / "host"), "AGENTS_WORKSPACES_DIR": tmp, "AGENTS_TRACES_DIR": str(Path(tmp) / "traces")},
                 clear=False,
             ):
                 ws = Workspace.create("demo")
@@ -48,7 +48,7 @@ class TestWorkspaceJob(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(
                 os.environ,
-                {"AGENTS_WORKSPACES_DIR": tmp, "AGENTS_TRACES_DIR": str(Path(tmp) / "traces")},
+                {"AGENTS_HOST_DIR": str(Path(tmp) / "host"), "AGENTS_WORKSPACES_DIR": tmp, "AGENTS_TRACES_DIR": str(Path(tmp) / "traces")},
                 clear=False,
             ):
                 manifest = {
