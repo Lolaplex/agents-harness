@@ -289,7 +289,9 @@ class ScriptedToolProvider:
                     break
         job_name = str(self.tool_arguments.get("name") or "mcp.memory.search")
         job_args = dict(self.tool_arguments.get("arguments") or {})
-        if "query" not in job_args:
+        # "verbatim_arguments": pass job_args untouched — non-query tools
+        # (e.g. mcp.terminal.run's argv) reject the injected "query" key.
+        if "query" not in job_args and not self.tool_arguments.get("verbatim_arguments"):
             job_args["query"] = query.strip()
         payload = {"name": job_name, "arguments": job_args}
         return CompletionResult(
