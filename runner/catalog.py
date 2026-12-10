@@ -128,12 +128,18 @@ def _module_inputs(module_dirs: Iterable[Path]) -> list[dict[str, Any]]:
 def _mcp_inputs() -> list[dict[str, Any]]:
     try:
         from .mcp_client import _config_layers, _trust_state_fingerprint
-
-        paths = _config_layers()
-        trust_state = _trust_state_fingerprint()
     except Exception:
         paths = ()
         trust_state = ""
+    else:
+        try:
+            paths = _config_layers()
+        except Exception:
+            paths = ()
+        try:
+            trust_state = _trust_state_fingerprint()
+        except Exception:
+            trust_state = ""
     rows = [_stat_token(path) for path in _unique_paths(paths)]
     rows.append({"trust_state": trust_state})
     return rows

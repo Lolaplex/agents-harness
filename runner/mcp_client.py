@@ -62,6 +62,7 @@ from .artifacts import (
     register_artifact_bytes,
     resolve_workspace,
 )
+from .workspace_config import resolve_workspace_no_create
 
 _ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SAFE = re.compile(r"[^A-Za-z0-9_-]")
@@ -219,18 +220,7 @@ def _resolve_ws_no_create():
             return Workspace.from_env()
         except ValueError:
             return None
-    env_ws = os.environ.get("AGENTS_WORKSPACE", "").strip()
-    if env_ws:
-        return host.workspace(env_ws) if host.workspace_exists(env_ws) else None
-    found = host.list_workspaces()
-    if not found:
-        return None
-    if len(found) == 1:
-        return found[0]
-    try:
-        return host.select_workspace(env=os.environ)
-    except ValueError:
-        return None
+    return resolve_workspace_no_create(host)
 
 
 def _workspace_overlay_targets() -> tuple[str, Path | None]:

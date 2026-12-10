@@ -38,30 +38,50 @@ def _host():
         return None
 
 
+def resolve_workspace_no_create(host, env=None):
+    """Resolve the entry workspace without minting one.
+
+    Explicit ``AGENTS_WORKSPACE`` stays strict: an unknown id raises
+    ``ValueError`` instead of silently falling through to another workspace.
+    With no explicit id, match ``Host.resolve_entry_workspace`` precedence and
+    use the lexicographically first existing workspace as the final fallback.
+    Empty hosts return ``None`` because config readers must not create
+    workspaces.
+    """
+    env = os.environ if env is None else env
+    ws_id = str(env.get("AGENTS_WORKSPACE", "") or "").strip()
+    if ws_id:
+        if not host.workspace_exists(ws_id):
+            raise ValueError(f"unknown workspace id: {ws_id!r}")
+        return host.workspace(ws_id)
+
+    found = host.list_workspaces()
+    if not found:
+        return None
+    resolver = getattr(host, "resolve_entry_workspace", None)
+    if resolver is not None:
+        return resolver(env=env)
+
+    from agents_workspace import host_config
+
+    configured = str(host_config(host).get("default_workspace") or "").strip()
+    if configured and host.workspace_exists(configured):
+        return host.workspace(configured)
+    if host.workspace_exists("default"):
+        return host.workspace("default")
+    return sorted(found, key=lambda ws: ws.dir.name)[0]
+
+
 def _workspace_from_env(host):
     ws_id = os.environ.get("AGENTS_WORKSPACE", "").strip()
     try:
+        return resolve_workspace_no_create(host)
+    except ValueError:
         if ws_id:
-            if not host.workspace_exists(ws_id):
-                return None
-            return host.workspace(ws_id)
-        found = host.list_workspaces()
-        if not found:
-            return None
-        if len(found) == 1:
-            return found[0]
-        if hasattr(host, "select_workspace"):
-            return host.select_workspace(env=os.environ)
-        from agents_workspace import host_config
-
-        configured = str(host_config(host).get("default_workspace") or "").strip()
-        if configured:
-            return host.workspace(configured) if host.workspace_exists(configured) else None
-        if host.workspace_exists("default"):
-            return host.workspace("default")
+            raise
+        return None
     except Exception:
         return None
-    return None
 
 
 def config_documents(workspace=None, *, include_workspace: bool = True) -> list[dict[str, Any]]:
