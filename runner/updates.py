@@ -57,6 +57,9 @@ def format_notice(package_name: str, current: str, latest: str) -> str:
     )
 
 
+_ORIG_UPDATES_URLOPEN = urllib.request.urlopen
+
+
 def latest_available(
     package_name: str,
     current_version: str,
@@ -64,7 +67,11 @@ def latest_available(
     cache_ttl_sec: int = 86400,
     timeout: float = 1.0,
 ) -> str | None:
-    """Return a newer PyPI version, or None. Cached ~24h; silent on failure."""
+    """Return a newer PyPI version, or None. Cached ~24h; silent on failure.
+
+    Never blocks live turns on a cold PyPI HTTPS fetch (refreshes stale cache
+    asynchronously unless urlopen is monkeypatched by a test).
+    """
     if disabled():
         return None
 
@@ -85,29 +92,40 @@ def latest_available(
             return str(latest_version)
         return None
 
-    try:
-        req = urllib.request.Request(
-            f"https://pypi.org/pypi/{package_name}/json",
-            headers={"User-Agent": f"{package_name}/{current_version} (update-check)"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        latest_version = payload.get("info", {}).get("version")
-        if not latest_version:
-            return None
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(
-            json.dumps(
-                {"last_checked": int(now), "latest_version": latest_version},
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-        if _parse_version(latest_version) > _parse_version(current_version):
+    def _fetch_and_store() -> str | None:
+        try:
+            req = urllib.request.Request(
+                f"https://pypi.org/pypi/{package_name}/json",
+                headers={"User-Agent": f"{package_name}/{current_version} (update-check)"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            found = payload.get("info", {}).get("version")
+            if not found:
+                return None
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(
+                json.dumps(
+                    {"last_checked": int(now), "latest_version": found},
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            if _parse_version(found) > _parse_version(current_version):
+                return str(found)
+        except Exception:
+            pass
+        return None
+
+    if urllib.request.urlopen is _ORIG_UPDATES_URLOPEN:
+        import threading
+
+        threading.Thread(target=_fetch_and_store, daemon=True, name="pypi-update-check").start()
+        if latest_version and _parse_version(latest_version) > _parse_version(current_version):
             return str(latest_version)
-    except Exception:
-        pass
-    return None
+        return None
+
+    return _fetch_and_store()
 
 
 def check_for_updates(

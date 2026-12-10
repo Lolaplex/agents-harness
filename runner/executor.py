@@ -335,6 +335,114 @@ def refuse_workspace(cwd: str | Path | None, root: Path | None = None) -> str | 
     return None
 
 
+_INPROC_TERMINAL_SUBCMDS = frozenset({"list", "read", "grep", "search", "stat", "write", "edit"})
+
+
+def _try_inproc_terminal(
+    cmd: list[str],
+    cwd: Path | str | None,
+    job_env: dict[str, str] | None,
+) -> tuple[int, str, str] | None:
+    """Fast in-process dispatch for confined agents_terminal file commands.
+
+    Avoids spawning a ~580ms cold Python interpreter for every single read,
+    list, grep, stat, write, or edit while keeping the exact same workspace
+    jail, policy checks, and stdout/stderr wire format. Returns ``None`` to
+    fall back to subprocess whenever stdin flags, remote/container drivers,
+    custom python executables, or unsupported commands are involved.
+    """
+    if os.environ.get("AGENTS_INPROC_TERMINAL", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    if len(cmd) < 4 or cmd[1] != "-m" or cmd[2] != "agents_terminal":
+        return None
+    if Path(cmd[0]).resolve() != Path(sys.executable).resolve():
+        return None
+    argv = list(cmd[3:])
+    if not argv or argv[0] not in _INPROC_TERMINAL_SUBCMDS:
+        return None
+    if "--stdin" in argv or "--stdin-json" in argv or "--help-json" in argv or "-h" in argv or "--help" in argv:
+        return None
+    env = job_env or os.environ
+    driver = str(env.get("AGENTS_TERMINAL_DRIVER") or "").strip().lower()
+    if driver in ("openshell", "ssh"):
+        return None
+    try:
+        from agents_terminal.__main__ import build_parser
+        from agents_terminal.mutate import edit_file, format_edit, format_write, write_file
+        from agents_terminal.policy import refuse_workspace as term_refuse_workspace
+        from agents_terminal.readonly import (
+            ReadonlyError,
+            format_grep,
+            format_list,
+            format_read,
+            format_stat,
+            grep_files,
+            list_directory,
+            read_file,
+            stat_path,
+        )
+    except ImportError:
+        return None
+
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 2
+        return (code, "", f"invalid arguments for agents_terminal {argv[0]}")
+
+    root_raw = str(env.get("AGENTS_WORKDIR") or "").strip()
+    root = Path(root_raw).expanduser().resolve(strict=False) if root_raw else (Path(cwd).resolve(strict=False) if cwd else Path.cwd().resolve(strict=False))
+    denial = term_refuse_workspace(root, ())
+    if denial:
+        return (1, "", denial)
+
+    command = getattr(args, "command", None)
+    as_json = bool(getattr(args, "json", False))
+
+    try:
+        if command == "list":
+            payload = list_directory(root, args.path)
+            text = format_list(payload)
+        elif command == "read":
+            payload = read_file(root, args.path, offset=args.offset, limit=args.limit)
+            text = format_read(payload)
+        elif command in ("grep", "search"):
+            payload = grep_files(
+                root,
+                args.pattern,
+                args.path,
+                glob=args.glob,
+                literal=args.literal,
+                ignore_case=args.ignore_case,
+                max_matches=args.max_matches,
+            )
+            text = format_grep(payload)
+        elif command == "stat":
+            payload = stat_path(root, args.path)
+            text = format_stat(payload)
+        elif command == "write":
+            if args.content is None:
+                return (2, "", "write requires exactly one of --content or --stdin")
+            payload = write_file(root, args.path, args.content, create_only=args.create_only)
+            text = format_write(payload)
+        elif command == "edit":
+            if args.old is None or args.new is None:
+                return (2, "", "edit requires --old and --new, or --stdin-json")
+            payload = edit_file(root, args.path, old=args.old, new=args.new, replace_all=args.replace_all)
+            text = format_edit(payload)
+        else:
+            return None
+    except ReadonlyError as exc:
+        return (exc.code, "", exc.message)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (1, "", str(exc))
+
+    truncated = bool(payload.get("truncated")) if isinstance(payload, dict) else False
+    out = json.dumps(payload, indent=2, ensure_ascii=False) + "\n" if as_json else text
+    err = "truncated\n" if (not as_json and truncated) else ""
+    return (0, out, err)
+
+
 def _tool_env(
     ws: "Workspace",
     manifest: Dict[str, Any],
@@ -433,17 +541,23 @@ def execute_job(
             stderr_text = refusal
             print(f"[-] '{name}' ERROR: {refusal}", file=sys.stderr)
         else:
-            proc = subprocess.run(
-                cmd,
-                shell=False,
-                capture_output=True,
-                encoding="utf-8", errors="replace",
-                timeout=timeout_sec,
-                cwd=cwd,
-                env=job_env,
-            )
-            exit_code = proc.returncode
-            raw_stdout = proc.stdout.strip()
+            inproc = _try_inproc_terminal(cmd, cwd, job_env)
+            if inproc is not None:
+                exit_code, raw_stdout_full, raw_stderr_full = inproc
+            else:
+                proc = subprocess.run(
+                    cmd,
+                    shell=False,
+                    capture_output=True,
+                    encoding="utf-8", errors="replace",
+                    timeout=timeout_sec,
+                    cwd=cwd,
+                    env=job_env,
+                )
+                exit_code = proc.returncode
+                raw_stdout_full = proc.stdout
+                raw_stderr_full = proc.stderr
+            raw_stdout = raw_stdout_full.strip()
             if job_workspace is not None and raw_stdout:
                 try:
                     from .artifacts import ARTIFACT_MARKER, extract_cli_artifacts
@@ -460,7 +574,7 @@ def execute_job(
                 except Exception as exc:
                     print(f"[!] '{name}' artifact extraction failed: {exc}", file=sys.stderr)
             stdout_text = redact_tool_output(raw_stdout)
-            stderr_text = redact_tool_output(proc.stderr.strip())
+            stderr_text = redact_tool_output(raw_stderr_full.strip())
 
             if exit_code != expected_exit:
                 status = "FAILED"

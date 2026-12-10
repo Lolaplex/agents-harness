@@ -119,17 +119,11 @@ def _list_modules_live(dirs: list[Path], *, discover: bool) -> List[Dict[str, An
 
 
 def _prepare_hot_commands(seen: dict[str, Dict[str, Any]]) -> None:
-    """Resolve pin/expose and trusted help-json rows before snapshotting.
-
-    The warm disk snapshot then carries the command specs needed by the system
-    prompt, so a fresh loop process does not respawn every suite package just
-    to render pinned verbs. Trusted package manifests are also resolved once so
-    plugin-declared ``agent_instructions`` are catalog metadata before the first
-    tool call. A failed probe is cached as an empty command map for the snapshot
-    TTL; ``pinned_entries`` renders its usual unavailable row.
-    """
+    """Resolve pin/expose and trusted help-json rows concurrently before snapshotting."""
+    from concurrent.futures import ThreadPoolExecutor
     from .helpjson import with_discovered_commands
 
+    targets: list[tuple[str, Dict[str, Any], bool]] = []
     for name, row in list(seen.items()):
         source = str(row.get("commands_from") or "").strip().lower().replace("_", "-")
         if source != "help-json":
@@ -137,6 +131,13 @@ def _prepare_hot_commands(seen: dict[str, Dict[str, Any]]) -> None:
         trusted = row.get("agent_instructions_trusted") is True
         if not (trusted or row.get("pin") or row.get("expose_commands")):
             continue
+        targets.append((name, row, trusted))
+
+    if not targets:
+        return
+
+    def _probe(item: tuple[str, Dict[str, Any], bool]) -> tuple[str, Dict[str, Any]]:
+        name, row, trusted = item
         merged = with_discovered_commands(row, instructions_trusted=trusted)
         commands = merged.get("commands") if isinstance(merged, dict) else None
         command_map = commands if isinstance(commands, dict) else {}
@@ -148,7 +149,16 @@ def _prepare_hot_commands(seen: dict[str, Dict[str, Any]]) -> None:
         if row.get("expose_commands"):
             prepared["commands"] = command_map
             prepared["_commands_resolved"] = True
+        return name, prepared
+
+    if len(targets) == 1:
+        name, prepared = _probe(targets[0])
         seen[name] = prepared
+        return
+
+    with ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
+        for name, prepared in pool.map(_probe, targets):
+            seen[name] = prepared
 
 
 # Suite packages probed for cordis_expose auto-mount. Checked-in manifests and
@@ -175,19 +185,33 @@ def _auto_package_names() -> list[str]:
 
 def _auto_mount(seen: dict[str, Dict[str, Any]]) -> None:
     """Synthesize manifests for installed suite packages whose ``--help-json``
-    doc sets ``cordis_expose: true``. ``AGENTS_CORDIS_PKGS`` (comma list) adds
-    packages; ``AGENTS_CORDIS_EXPOSE=0`` disables the probe."""
+    doc sets ``cordis_expose: true``. Probes installed packages concurrently."""
     if os.environ.get("AGENTS_CORDIS_EXPOSE", "").strip().lower() in ("0", "false", "no", "off"):
         return
+    from concurrent.futures import ThreadPoolExecutor
     import importlib.util
 
     from .helpjson import clean_agent_instructions, load_help_json
 
-    for pkg in _auto_package_names():
-        if importlib.util.find_spec(pkg) is None:
-            continue
+    present = [pkg for pkg in _auto_package_names() if importlib.util.find_spec(pkg) is not None]
+    if not present:
+        return
+
+    def _probe_pkg(pkg: str) -> tuple[str, dict[str, Any] | None]:
         doc = load_help_json(f"python -m {pkg}")
         if not isinstance(doc, dict) or not doc.get("cordis_expose"):
+            return pkg, None
+        return pkg, doc
+
+    probed: list[tuple[str, dict[str, Any] | None]]
+    if len(present) == 1:
+        probed = [_probe_pkg(present[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(6, len(present))) as pool:
+            probed = list(pool.map(_probe_pkg, present))
+
+    for pkg, doc in probed:
+        if not doc:
             continue
         commands = doc.get("commands")
         if not isinstance(commands, dict) or not commands:

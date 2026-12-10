@@ -72,7 +72,7 @@ def _assemble(
         if "room_mode" in params:
             kwargs["room_mode"] = room_mode
     msgs = assemble_messages(session, **kwargs)
-    if os.environ.get("AGENTS_HISTORY_TOOLS", "1").strip().lower() not in ("0", "false", "no", "off"):
+    if msgs and os.environ.get("AGENTS_HISTORY_TOOLS", "1").strip().lower() not in ("0", "false", "no", "off"):
         try:
             events = session_events
             if events is None:
@@ -652,9 +652,15 @@ def _run_tool_calls(
     artifacts: list[dict[str, Any]] | None = None,
     run: str = "",
 ) -> list[dict[str, Any]]:
-    """Route tool_calls through the Cordis tools (closed carrier) with loop protection and trace recording."""
+    """Route tool_calls through the Cordis tools (closed carrier) with loop
+    protection, trace recording, and concurrent execution for independent
+    read-only batches."""
+    from concurrent.futures import ThreadPoolExecutor
+
     messages: list[dict[str, Any]] = []
     batch: list[dict[str, Any]] = []
+
+    parsed: list[dict[str, Any]] = []
     for i, call in enumerate(calls):
         if not isinstance(call, dict):
             continue
@@ -662,7 +668,27 @@ def _run_tool_calls(
         name = str(fn.get("name") or call.get("name") or "").strip()
         call_id = str(call.get("id") or f"call_{i}")
         raw_args = fn.get("arguments") or {}
+        args_str = ""
+        if isinstance(raw_args, dict):
+            args_str = json.dumps(raw_args, sort_keys=True)
+        elif isinstance(raw_args, str):
+            args_str = raw_args.strip()
+        cordis = is_cordis_tool(name)
+        mutator = _tool_call_mutates(name, args_str) if cordis else True
+        parsed.append({
+            "call": call,
+            "name": name,
+            "call_id": call_id,
+            "raw_args": raw_args,
+            "args_str": args_str,
+            "cordis": cordis,
+            "mutator": mutator,
+            "source": _tool_source(name, raw_args) if cordis else name,
+        })
 
+    def _emit_start(item: dict[str, Any]) -> None:
+        raw_args = item["raw_args"]
+        name = item["name"]
         if on_status:
             args_hint = ""
             if isinstance(raw_args, dict):
@@ -676,84 +702,35 @@ def _run_tool_calls(
                     pass
             label = f"{name} ({args_hint[:30]})" if args_hint else name
             on_status(f"running {label}...")
+        emit_sideband("tool_start", id=item["call_id"], tool=name, args_preview=str(raw_args)[:300])
 
-        emit_sideband("tool_start", id=call_id, tool=name, args_preview=str(raw_args)[:300])
+    def _exec_item(item: dict[str, Any]) -> tuple[Any, float]:
         t0 = time.perf_counter()
-        outcome_ok = True
-        artifact_refs: list[dict[str, Any]] = []
+        outcome = run_cordis_tool(
+            item["name"],
+            item["call"],
+            default_user=default_user,
+            default_channel=default_channel,
+            default_timezone=default_timezone,
+            session=session,
+            workspace=workspace,
+            room_mode=room_mode,
+            run=run,
+        )
+        return outcome, round((time.perf_counter() - t0) * 1000.0, 1)
 
-        if is_cordis_tool(name):
-            # Loop protection: check identical call in same turn without mutators
-            args_str = ""
-            if isinstance(raw_args, dict):
-                args_str = json.dumps(raw_args, sort_keys=True)
-            elif isinstance(raw_args, str):
-                args_str = raw_args.strip()
-
-            call_key = (name, args_str)
-            is_mutator = _tool_call_mutates(name, args_str)
-            source = _tool_source(name, raw_args)
-
-            if turn_cache is not None and not is_mutator and call_key in turn_cache:
-                prev_out, prev_notice = turn_cache[call_key]
-                replay = fence_untrusted(source, _replay_snippet(prev_out))
-                if prev_notice:
-                    replay = replay + "\n" + prev_notice
-                content = HarnessMessage(
-                    f"[Notice: '{name}' was already called with identical arguments earlier in this turn. "
-                    "State has not changed. Previous output:] "
-                    + replay
-                )
-                notice = ""
-            else:
-                outcome = run_cordis_tool(
-                    name,
-                    call,
-                    default_user=default_user,
-                    default_channel=default_channel,
-                    default_timezone=default_timezone,
-                    session=session,
-                    workspace=workspace,
-                    room_mode=room_mode,
-                    run=run,
-                )
-                content = outcome.text
-                notice = outcome.notice
-                outcome_ok = bool(getattr(outcome, "success", True))
-                artifact_refs = [dict(row) for row in (getattr(outcome, "artifacts", []) or []) if isinstance(row, dict)]
-                if artifact_refs and artifacts is not None:
-                    artifacts.extend(artifact_refs)
-                if outcome.clarify and clarifies is not None:
-                    clarifies.append(outcome.clarify)
-                receipt = receipt_for(outcome)
-                if receipt is not None:
-                    batch.append(receipt)
-                    if receipts is not None:
-                        receipts.append(receipt)
-                if events is not None and outcome.mutating:
-                    if outcome.success:
-                        events.append({"kind": "mutation_success", "tool": outcome.tool})
-                    elif not str(content).startswith("Denied:"):
-                        # Approval denials are already communicated to the model
-                        # with do-not-retry guidance; they are not repairable failure.
-                        events.append(
-                            {
-                                "kind": "mutation_failure",
-                                "tool": outcome.tool,
-                                "error": str(content)[:160],
-                            }
-                        )
-                if turn_cache is not None:
-                    if is_mutator:
-                        turn_cache.clear()
-                    else:
-                        turn_cache[call_key] = (content, notice)
-        else:
-            content = HarnessError(f"refused: unknown tool {name} (use call_job with a catalog name)")
-            notice = ""
-            outcome_ok = False
-
-        duration_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    def _finalize_item(
+        item: dict[str, Any],
+        *,
+        content: Any,
+        notice: str,
+        outcome_ok: bool,
+        artifact_refs: list[dict[str, Any]],
+        duration_ms: float,
+    ) -> None:
+        name = item["name"]
+        call_id = item["call_id"]
+        raw_args = item["raw_args"]
         ok = outcome_ok and not str(content).startswith("refused")
         recorded = content if not notice else notice + "\n" + content
         err_str = None if ok else str(content)[:200]
@@ -779,7 +756,7 @@ def _run_tool_calls(
             error=err_str,
             metadata={"artifacts": artifact_refs} if artifact_refs else None,
         )
-        presented = present_tool_result(source if is_cordis_tool(name) else name, content)
+        presented = present_tool_result(item["source"], content)
         if notice:
             presented = presented + "\n" + notice
         messages.append(
@@ -789,6 +766,113 @@ def _run_tool_calls(
                 "content": presented,
             }
         )
+
+    def _consume_outcome(item: dict[str, Any], outcome: Any, duration_ms: float) -> None:
+        content = outcome.text
+        notice = outcome.notice
+        outcome_ok = bool(getattr(outcome, "success", True))
+        artifact_refs = [dict(row) for row in (getattr(outcome, "artifacts", []) or []) if isinstance(row, dict)]
+        if artifact_refs and artifacts is not None:
+            artifacts.extend(artifact_refs)
+        if outcome.clarify and clarifies is not None:
+            clarifies.append(outcome.clarify)
+        receipt = receipt_for(outcome)
+        if receipt is not None:
+            batch.append(receipt)
+            if receipts is not None:
+                receipts.append(receipt)
+        if events is not None and outcome.mutating:
+            if outcome.success:
+                events.append({"kind": "mutation_success", "tool": outcome.tool})
+            elif not str(content).startswith("Denied:"):
+                events.append(
+                    {
+                        "kind": "mutation_failure",
+                        "tool": outcome.tool,
+                        "error": str(content)[:160],
+                    }
+                )
+        if turn_cache is not None:
+            if item["mutator"]:
+                turn_cache.clear()
+            else:
+                turn_cache[(item["name"], item["args_str"])] = (content, notice)
+        _finalize_item(
+            item,
+            content=content,
+            notice=notice,
+            outcome_ok=outcome_ok,
+            artifact_refs=artifact_refs,
+            duration_ms=duration_ms,
+        )
+
+    idx = 0
+    while idx < len(parsed):
+        # Collect contiguous runs of distinct, uncached read-only Cordis calls
+        # so multi-file reads/greps execute concurrently with deterministic order.
+        run_items: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        j = idx
+        while j < len(parsed):
+            cand = parsed[j]
+            key = (cand["name"], cand["args_str"])
+            if (
+                not cand["cordis"]
+                or cand["mutator"]
+                or key in seen_keys
+                or (turn_cache is not None and key in turn_cache)
+            ):
+                break
+            seen_keys.add(key)
+            run_items.append(cand)
+            j += 1
+
+        if len(run_items) >= 2:
+            for item in run_items:
+                _emit_start(item)
+            with ThreadPoolExecutor(max_workers=min(4, len(run_items))) as pool:
+                results = list(pool.map(_exec_item, run_items))
+            for item, (outcome, duration_ms) in zip(run_items, results):
+                _consume_outcome(item, outcome, duration_ms)
+            idx = j
+            continue
+
+        item = parsed[idx]
+        idx += 1
+        _emit_start(item)
+        t0 = time.perf_counter()
+        if item["cordis"]:
+            call_key = (item["name"], item["args_str"])
+            if turn_cache is not None and not item["mutator"] and call_key in turn_cache:
+                prev_out, prev_notice = turn_cache[call_key]
+                replay = fence_untrusted(item["source"], _replay_snippet(prev_out))
+                if prev_notice:
+                    replay = replay + "\n" + prev_notice
+                content = HarnessMessage(
+                    f"[Notice: '{item['name']}' was already called with identical arguments earlier in this turn. "
+                    "State has not changed. Previous output:] "
+                    + replay
+                )
+                _finalize_item(
+                    item,
+                    content=content,
+                    notice="",
+                    outcome_ok=True,
+                    artifact_refs=[],
+                    duration_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                )
+            else:
+                outcome, duration_ms = _exec_item(item)
+                _consume_outcome(item, outcome, duration_ms)
+        else:
+            _finalize_item(
+                item,
+                content=HarnessError(f"refused: unknown tool {item['name']} (use call_job with a catalog name)"),
+                notice="",
+                outcome_ok=False,
+                artifact_refs=[],
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            )
     if batch:
         messages.append({"role": "user", "content": format_receipt_context(batch)})
     return messages

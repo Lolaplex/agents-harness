@@ -6,11 +6,16 @@ another LLM is another provider file, not a fork of loop.py.
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import os
+import ssl
 import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import warnings
 from dataclasses import dataclass, field
@@ -144,16 +149,226 @@ def _retry_delay(err: urllib.error.HTTPError, attempt: int) -> float:
     return max(0.0, min(RETRY_MAX_SEC, delay))
 
 
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+class _PooledHTTPResponse:
+    """File-like adapter over http.client.HTTPResponse that returns its
+    keep-alive connection to the pool when closed cleanly."""
+
+    def __init__(
+        self,
+        pool: "_KeepAlivePool",
+        key: tuple[str, str, int],
+        conn: http.client.HTTPConnection,
+        resp: http.client.HTTPResponse,
+        url: str,
+    ) -> None:
+        self._pool = pool
+        self._key = key
+        self._conn: http.client.HTTPConnection | None = conn
+        self._resp = resp
+        self.status = resp.status
+        self.code = resp.status
+        self.headers = resp.headers
+        self.url = url
+        self.fp = resp.fp
+
+    def read(self, amt: int | None = None) -> bytes:
+        return self._resp.read(amt)
+
+    def readline(self, limit: int = -1) -> bytes:
+        if limit < 0:
+            return self._resp.readline()
+        return self._resp.readline(limit)
+
+    def geturl(self) -> str:
+        return self.url
+
+    def close(self) -> None:
+        conn = self._conn
+        self._conn = None
+        if conn is None:
+            return
+        reusable = (
+            not self._resp.will_close
+            and self._resp.isclosed()
+            and conn.sock is not None
+        )
+        if reusable:
+            self._pool.release(self._key, conn)
+        else:
+            try:
+                self._resp.close()
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> "_PooledHTTPResponse":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+
+class _KeepAlivePool:
+    """Minimal stdlib thread-safe HTTP/HTTPS keep-alive connection pool.
+
+    Reuses persistent TCP+TLS sockets across consecutive LLM round-trips in
+    multi-tool turns and resident in-process fast turns without adding any
+    non-stdlib dependency.
+    """
+
+    def __init__(self, max_per_origin: int = 6, max_idle_sec: float = 55.0) -> None:
+        self._lock = threading.Lock()
+        self._max = max_per_origin
+        self._max_idle = max_idle_sec
+        self._idle: dict[tuple[str, str, int], list[tuple[http.client.HTTPConnection, float]]] = {}
+        self._ssl_ctx: ssl.SSLContext | None = None
+
+    def _context(self) -> ssl.SSLContext:
+        if self._ssl_ctx is None:
+            self._ssl_ctx = ssl.create_default_context()
+        return self._ssl_ctx
+
+    def acquire(self, scheme: str, host: str, port: int, timeout: float) -> tuple[http.client.HTTPConnection, bool]:
+        key = (scheme, host, port)
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._idle.get(key)
+            while bucket:
+                conn, ts = bucket.pop()
+                if now - ts <= self._max_idle and conn.sock is not None:
+                    try:
+                        conn.sock.settimeout(timeout)
+                        return conn, True
+                    except OSError:
+                        pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._context())
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        return conn, False
+
+    def release(self, key: tuple[str, str, int], conn: http.client.HTTPConnection) -> None:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) >= self._max:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return
+            bucket.append((conn, now))
+
+    def close_all(self) -> None:
+        with self._lock:
+            buckets = list(self._idle.values())
+            self._idle.clear()
+        for bucket in buckets:
+            for conn, _ts in bucket:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def request(self, http_req: urllib.request.Request, timeout: float) -> _PooledHTTPResponse:
+        parsed = urllib.parse.urlsplit(http_req.full_url)
+        scheme = (parsed.scheme or "https").lower()
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+        headers = {k: v for k, v in http_req.header_items()}
+        headers.setdefault("Connection", "keep-alive")
+        headers.setdefault("Host", parsed.netloc)
+        body = http_req.data
+        method = http_req.get_method()
+        key = (scheme, host, port)
+
+        for tried_stale in (False, True):
+            conn, reused = self.acquire(scheme, host, port, timeout)
+            try:
+                conn.request(method, target, body=body, headers=headers)
+                resp = conn.getresponse()
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                http.client.CannotSendRequest,
+                ConnectionResetError,
+                BrokenPipeError,
+            ):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and not tried_stale:
+                    continue
+                raise
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise
+
+            if resp.status >= 400:
+                err_body = resp.read()
+                err_headers = resp.headers
+                if not resp.will_close and resp.isclosed() and conn.sock is not None:
+                    self.release(key, conn)
+                else:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                raise urllib.error.HTTPError(
+                    http_req.full_url,
+                    resp.status,
+                    resp.reason,
+                    err_headers,
+                    io.BytesIO(err_body),
+                )
+            return _PooledHTTPResponse(self, key, conn, resp, http_req.full_url)
+        raise RuntimeError("unreachable")
+
+
+_HTTP_POOL = _KeepAlivePool()
+
+
+def _use_keepalive_pool(url: str) -> bool:
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        return False
+    if os.environ.get("AGENTS_HTTP_KEEPALIVE", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if any(os.environ.get(k) for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")):
+        return False
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    return scheme in ("http", "https")
+
+
 def _open_with_retry(http_req, timeout: float, retries: int,
                      on_status: Callable[[str], None] | None = None):
-    """urlopen with up to ``retries`` retries on 429/502/503/504.
+    """HTTP open with keep-alive pooling and up to ``retries`` retries on 429/502/503/504.
 
     Only the request open is retried (status line not yet consumed), never
     a response that already started streaming.
     """
+    use_pool = _use_keepalive_pool(getattr(http_req, "full_url", ""))
     attempt = 0
     while True:
         try:
+            if use_pool:
+                return _HTTP_POOL.request(http_req, timeout=timeout)
             return urllib.request.urlopen(http_req, timeout=timeout)
         except urllib.error.HTTPError as e:
             if e.code not in RETRY_STATUSES or attempt >= retries:
@@ -661,6 +876,57 @@ def _hoist_system(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{"role": "system", "content": "\n\n".join(sys_parts)}, *rest]
 
 
+def _preserve_prefix_system(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep strict single-leading-system compatibility WITHOUT busting KV prefix caches.
+
+    Contiguous leading system messages fold into ``messages[0]`` so the static
+    system prompt stays byte-identical across turns. Any dynamic system blocks
+    emitted *after* conversation history (``<clock>``, ``recall``,
+    ``tool_history``) are prefixed onto the immediately following ``user``
+    message instead of mutating ``messages[0]``, preserving both strict
+    Jinja/llama.cpp templates (no mid-conversation ``system`` role) and
+    cross-turn LLM prompt prefix caching.
+    """
+    if not any(m.get("role") == "system" for m in messages):
+        return messages
+    leading_sys: list[str] = []
+    idx = 0
+    while idx < len(messages) and messages[idx].get("role") == "system":
+        text = str(messages[idx].get("content") or "")
+        if text:
+            leading_sys.append(text)
+        idx += 1
+    out: list[dict[str, Any]] = []
+    if leading_sys:
+        out.append({"role": "system", "content": "\n\n".join(leading_sys)})
+    pending_ctx: list[str] = []
+    for msg in messages[idx:]:
+        if msg.get("role") == "system":
+            text = str(msg.get("content") or "").strip()
+            if text:
+                pending_ctx.append(text)
+            continue
+        if pending_ctx and msg.get("role") == "user":
+            prefix = "\n\n".join(pending_ctx)
+            pending_ctx = []
+            content = msg.get("content")
+            if isinstance(content, list):
+                merged_content = [{"type": "text", "text": prefix}, *content]
+            else:
+                body = str(content or "")
+                merged_content = f"{prefix}\n\n{body}" if body else prefix
+            out.append({**msg, "content": merged_content})
+        else:
+            out.append(msg)
+    if pending_ctx:
+        tail = "\n\n".join(pending_ctx)
+        if out and out[0].get("role") == "system":
+            out[0] = {"role": "system", "content": f"{out[0]['content']}\n\n{tail}"}
+        else:
+            out.insert(0, {"role": "system", "content": tail})
+    return out
+
+
 class OpenAICompatProvider:
     kind = "openai_compat"
 
@@ -701,7 +967,7 @@ class OpenAICompatProvider:
             stream = bool(req.extra["stream"])
         body: dict[str, Any] = {
             "model": model,
-            "messages": _hoist_system(req.messages),
+            "messages": _preserve_prefix_system(req.messages),
             "stream": stream,
         }
         extra = dict(req.extra or {})

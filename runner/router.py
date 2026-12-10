@@ -63,32 +63,31 @@ _QUESTION_STARTS = {
     "ist", "sind", "kann", "kannst", "können", "könntest", "bist", "hast", "haben",
 }
 
-_CONVERSATIONAL_PHRASES = {
-    # English greetings and smalltalk.
-    "hi", "hi there", "hello", "hello there", "hey", "hey there", "hiya", "howdy", "yo",
-    "good morning", "good afternoon", "good evening", "morning", "evening",
-    "how are you", "how are you doing", "hows it going", "how is it going", "whats up", "what is up",
-    "who are you", "what are you",
-    "hi how are you", "hey how are you", "hello how are you",
-    # English thanks / acknowledgement.
-    "thanks", "thank you", "thanks a lot", "thank you very much", "thx", "ty",
-    "ok", "okay", "kk", "cool", "nice", "great", "awesome", "perfect", "fine",
-    "got it", "understood", "makes sense", "sounds good", "all right", "alright",
-    "yes", "yeah", "yep", "no", "nope", "bye", "goodbye", "see you", "good night",
-    # German greetings and smalltalk.
-    "hallo", "hallo du", "moin", "moin moin", "servus", "na", "guten morgen", "guten tag",
-    "guten abend", "wie gehts", "wie geht es", "wie geht es dir", "wie geht es dir heute",
-    "wie geht es ihnen", "wer bist du", "was bist du", "hallo wie gehts", "hi wie gehts",
-    "moin wie gehts", "servus wie gehts",
-    # German thanks / acknowledgement.
-    "danke", "danke schön", "danke sehr", "danke vielmals", "vielen dank", "dankeschön",
-    "ok", "okay", "cool", "nice", "super", "prima", "stark", "gut", "sehr gut",
-    "alles klar", "verstanden", "passt", "passt so", "ja", "nein", "jep", "tschüss", "ciao",
-}
+# Structural boundary instead of a brittle exact-phrase greeting whitelist:
+# words that point back to prior session/workspace state or technical tasks
+# keep ambiguous short turns on the safer `agent` tier, while any dialect,
+# typo, or casual short greeting ("Hallöle", "Heyho", "Mahlzeit", "Na du")
+# routes directly to `fast` without maintaining a word dictionary.
+_PURE_CONVERSATIONAL_MAX_CHARS = 48
+_PURE_CONVERSATIONAL_MAX_WORDS = 6
+
+_SESSION_OR_TECH_WORDS = re.compile(
+    r"(?<!\w)(?:"
+    r"prior|previous|earlier|above|before|approach|continue|resume|retry|undo|"
+    r"error|errors|exception|traceback|stacktrace|crash|bug|bugs|fail|failed|failure|"
+    r"code|script|app|server|service|client|daemon|relay|harness|klanker|mcp|tool|tools|"
+    r"build|compile|deploy|docker|vps|database|db|sql|schema|api|endpoint|route|http|"
+    r"token|secret|auth|login|key|keys|sync|share|hub|spoke|device|devices|workspace|"
+    r"config|settings|env|package|module|plugin|skill|skills|trace|traces|log|logs|"
+    r"vorher|vorherig\w*|davor|oben|ansatz|weiter|fortsetzen|fehler|absturz|problem\w*|"
+    r"datenbank|einstellung\w*|zugriff|synchron\w*|teilen|gerät\w*|geraet\w*"
+    r")(?!\w)",
+    re.IGNORECASE,
+)
 
 
 def _clean_words(text: str) -> str:
-    """Lowercase word form for exact smalltalk matching."""
+    """Lowercase word form for structural short-turn checks."""
     text = text.strip().lower().replace("'", "").replace("’", "").replace("`", "")
     text = re.sub(r"[^\w\s]+", " ", text, flags=re.UNICODE)
     return re.sub(r"\s+", " ", text).strip()
@@ -124,18 +123,47 @@ def _has_action_intent(text: str) -> bool:
     return bool(_ACTION_WORDS.search(text))
 
 
-def _conversational(text: str) -> bool:
-    return _clean_words(text) in _CONVERSATIONAL_PHRASES
+def _has_session_or_tech_reference(text: str) -> bool:
+    return bool(_SESSION_OR_TECH_WORDS.search(text))
+
+
+_SMALLTALK_QUESTION = re.compile(
+    r"^(?:how\s+are\s+you|how\s+s\s+it\s+going|how\s+is\s+it\s+going|"
+    r"what\s+s\s+up|what\s+is\s+up|who\s+are\s+you|what\s+are\s+you|"
+    r"wie\s+geht\w*|was\s+geht\w*|alles\s+(?:klar|gut|fit|ok|okay)|"
+    r"wer\s+bist\s+du|was\s+bist\s+du|bist\s+du\s+da|na\s+wie\b)",
+    re.IGNORECASE,
+)
 
 
 def is_pure_conversational(prompt: str) -> bool:
-    """Whether the prompt is exactly a short conversational turn."""
+    """Whether the prompt is a short self-contained conversational utterance
+    (greetings, dialects, reactions, thanks, quick smalltalk) with zero tool,
+    code, deep-work, or prior-session intent.
+
+    Uses structural exclusion rather than a brittle exact-phrase dictionary so
+    morphological variants and dialects ("Hallöle", "Heyho", "Servusle",
+    "Dankeschön!") route to ``fast`` automatically.
+    """
     text = _normalized(prompt)
-    if not text or len(text) > _FAST_MAX_CHARS or _line_count(prompt) > 2:
+    if not text or len(text) > _PURE_CONVERSATIONAL_MAX_CHARS or _line_count(prompt) > 1:
         return False
     if _has_workspace_or_code_reference(prompt) or _has_action_intent(text):
         return False
-    return _conversational(text)
+    if _EXPLICIT_DEEP.search(text) or _has_session_or_tech_reference(text):
+        return False
+    clean = _clean_words(text)
+    words = clean.split() if clean else []
+    if not words or len(words) > _PURE_CONVERSATIONAL_MAX_WORDS:
+        return False
+    stripped = (prompt or "").strip()
+    is_question = stripped.endswith("?") or words[0] in _QUESTION_STARTS or bool(_CONCEPTUAL_START.search(clean))
+    if is_question:
+        # Knowledge questions ("what is recursion?") after tool history stay
+        # eligible for agent context; personal smalltalk questions ("wie geht's?",
+        # "how are you?", "wer bist du?") stay pure conversational.
+        return bool(_SMALLTALK_QUESTION.search(clean))
+    return True
 
 
 _CONCEPTUAL_START = re.compile(
@@ -164,7 +192,9 @@ def _fast_candidate(prompt: str) -> bool:
         return False
     if _has_workspace_or_code_reference(prompt) or _has_action_intent(text):
         return False
-    return _conversational(text) or _short_self_contained_question(prompt, text)
+    if _EXPLICIT_DEEP.search(text):
+        return False
+    return is_pure_conversational(prompt) or _short_self_contained_question(prompt, text)
 
 
 def _deep_candidate(prompt: str) -> bool:

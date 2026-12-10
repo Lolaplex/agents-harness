@@ -290,8 +290,15 @@ def _glob_ok(rel: str, name: str, pattern: str | None) -> bool:
     return fnmatch.fnmatchcase(rel, pattern) or fnmatch.fnmatchcase(name, pattern)
 
 
+_CENSUS_BUDGET_SEC = 0.08
+
+
 def _walk(root: Path, start: Path, pattern: str | None, max_files: int) -> tuple[int, int, bool]:
-    """Return (files_in_scope, glob_hits, hit_cap)."""
+    """Return (files_in_scope, glob_hits, hit_cap).
+
+    Bounded by both ``max_files`` and a short wall-clock deadline so post-grep
+    metadata never stalls a turn on a huge monorepo.
+    """
     if start.is_symlink():
         return 0, 0, False
     if start.is_file():
@@ -300,15 +307,20 @@ def _walk(root: Path, start: Path, pattern: str | None, max_files: int) -> tuple
         return (1, 1, False) if hit else (0, 0, False)
     if not start.is_dir():
         return 0, 0, False
+    import time
+
     skip = skip_dirs()
     considered = 0
     visited = 0
     root_real = root.resolve(strict=False)
+    deadline = time.monotonic() + _CENSUS_BUDGET_SEC
 
     def _on_error(_exc: OSError) -> None:
         return None
 
     for dirpath, dirnames, filenames in os.walk(start, followlinks=False, onerror=_on_error):
+        if time.monotonic() > deadline:
+            return considered, considered, True
         current = Path(dirpath)
         if not is_inside(root_real, current):
             dirnames.clear()
@@ -331,7 +343,7 @@ def _walk(root: Path, start: Path, pattern: str | None, max_files: int) -> tuple
             if not is_inside(root_real, child):
                 continue
             visited += 1
-            if visited > max_files:
+            if visited > max_files or (visited % 128 == 0 and time.monotonic() > deadline):
                 return considered, considered, True
             rel = _rel(root, child)
             if _glob_ok(rel, name, pattern):
