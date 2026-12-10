@@ -118,6 +118,28 @@ class TestPersonaTool(unittest.TestCase):
         self.assertEqual(data["owner"], "default")  # returned to sender
         self.assertEqual(data["status"], "done")
 
+    def test_ask_reply_strips_loop_trailer(self):
+        # The delegate's out.log is raw loop stdout: reply text +
+        # ---agents-loop-trailer--- + session json. The marker block is
+        # machine plumbing, never inbox content (scout echo bug).
+        fake_state = {
+            "state": "exited",
+            "exit_code": 0,
+            "stdout": (
+                "real answer\n"
+                "---agents-loop-trailer---\n"
+                '{"session": "ses_dlg_x", "user_id": "u_x"}'
+            ),
+        }
+        with patch.object(persona_tool.delegate, "bind_parent_session"), \
+             patch.object(persona_tool.delegate, "spawn", return_value={"id": "dlg_x"}), \
+             patch.object(persona_tool.delegate, "result", return_value=fake_state):
+            rc, out, err = _run(["ask", "cos", "hi"], self.env)
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["reply"], "real answer")
+        self.assertNotIn("agents-loop-trailer", out)
+
     def test_ask_bind_failure_orphans_no_task(self):
         # The parent-session bind runs BEFORE create_task — a declined
         # bind must leave zero inbox state behind.

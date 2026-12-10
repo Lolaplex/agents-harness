@@ -25,6 +25,11 @@ from typing import Any
 from . import delegate
 from .personas import list_personas
 
+# runner.loop prints reply text, then this marker, then the session trailer —
+# never let the machine block leak into inbox replies (klanker/routine.py
+# strips the same marker for the same reason).
+_LOOP_TRAILER = "---agents-loop-trailer---"
+
 
 def _ws():
     from agents_workspace import Workspace
@@ -148,7 +153,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
     )
     dlg_id = _spawn_persona_turn(args.to, args.prompt, task["id"], task["thread_id"])
     state = delegate.result(dlg_id, timeout_sec=args.timeout, tail=50)
-    reply = (state.get("stdout") or "").strip()
+    reply = (state.get("stdout") or "").split(_LOOP_TRAILER, 1)[0].strip()
     if state.get("timed_out") or state.get("state") != "exited" or state.get("exit_code") != 0:
         reply_task(ws, task["id"], status="failed", result=reply or "no reply")
         return _out(
