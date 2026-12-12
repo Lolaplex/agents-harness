@@ -9,8 +9,10 @@ on name. Bodies are returned by ``skill.load``. They are not job-kernel terms.
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
+
+from agents_workspace.fileoverlay import effective_entries
 
 if TYPE_CHECKING:
     from agents_workspace import Workspace
@@ -112,7 +114,7 @@ def _read_skill(path: Path) -> dict[str, Any] | None:
     }
 
 
-_SKILLS_CACHE: dict[tuple[str, ...], tuple[tuple[tuple[str, int], ...], list[dict[str, Any]]]] = {}
+_SKILLS_CACHE: dict[tuple[str, ...], tuple[tuple[tuple[str, int, str, str], ...], list[dict[str, Any]]]] = {}
 
 
 def list_skills(workspace: "Workspace | None" = None) -> list[dict[str, Any]]:
@@ -121,23 +123,34 @@ def list_skills(workspace: "Workspace | None" = None) -> list[dict[str, Any]]:
     dir_key = tuple(str(f) for f in folders)
     # Build lightweight mtime fingerprint across discovered SKILL.md files so
     # repeated calls within a warm process skip re-reading every file on disk.
-    entries: list[tuple[Path, int]] = []
+    entries: list[tuple[Path, int, str, str]] = []
     for folder in folders:
         if not folder.is_dir():
             continue
-        for path in sorted(folder.glob("*/SKILL.md")):
+        # Source files and klanker's generated sync overlay form one union.
+        # Overlay entries keep domain-relative names (``<skill>/SKILL.md``);
+        # the reserved projection prefix never becomes a skill name.
+        for rel, effective in effective_entries(folder).items():
+            parts = PurePosixPath(rel).parts
+            if len(parts) != 2 or parts[1] != "SKILL.md":
+                continue
+            path = effective.path
             try:
                 mtime = path.stat().st_mtime_ns
             except OSError:
                 continue
-            entries.append((path, mtime))
-    sig = tuple((str(p), m) for p, m in entries)
+            # Generated files only have millisecond mtimes, while HLC ords
+            # distinguish same-millisecond versions. Include the manifest ord
+            # and origin in the fingerprint or a fast successive sync can be
+            # invisible to a warm in-process cache.
+            entries.append((path, mtime, effective.ord, effective.origin))
+    sig = tuple((str(p), m, o, origin) for p, m, o, origin in entries)
     cached = _SKILLS_CACHE.get(dir_key)
     if cached is not None and cached[0] == sig:
         return [dict(r) for r in cached[1]]
 
     found: dict[str, dict[str, Any]] = {}
-    for path, _mtime in entries:
+    for path, _mtime, _ord, _origin in entries:
         row = _read_skill(path)
         if row is None:
             continue

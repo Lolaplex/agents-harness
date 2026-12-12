@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone, tzinfo
+import hashlib
 import inspect
 import json
 import os
@@ -32,6 +33,7 @@ from typing import Any, Callable, Dict, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agents_workspace import Workspace
+from agents_workspace.fileoverlay import effective_entries, effective_file_entry
 
 from .executor import clip_tool_output, execute_job, present_job_result
 
@@ -646,18 +648,29 @@ def add_schedule(
 def list_dynamic_schedules(
     workspace: "Workspace | None" = None,
 ) -> List[Dict[str, Any]]:
-    """List all manifests in dynamic schedules dir."""
+    """List direct dynamic schedule manifests in the source+sync union."""
     target_dir = dynamic_schedules_dir(workspace)
     results: List[Dict[str, Any]] = []
     if not target_dir.exists():
         return results
-    for p in sorted(target_dir.glob("*.json")):
-        if p.name == _STATE_NAME or p.name.startswith("."):
+    for rel, effective in effective_entries(target_dir).items():
+        # Schedule sync is manifest-only: direct *.json files. Nested folders,
+        # tick state, locks, dotfiles, and routine-run evidence never enter
+        # the consumable enumeration.
+        lowered = rel.lower()
+        if "/" in rel or not lowered.endswith(".json"):
             continue
+        if lowered == _STATE_NAME or rel.startswith("."):
+            continue
+        p = effective.path
         try:
-            with open(p, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            raw = p.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
             data["_file"] = str(p)
+            if effective.origin == "projection":
+                # Exact input identity lets an execution owner consume the
+                # version it ran without deleting a newer peer edit by race.
+                data["_ufile_sha256"] = hashlib.sha256(raw).hexdigest()
             results.append(data)
         except Exception:
             continue
@@ -665,13 +678,24 @@ def list_dynamic_schedules(
 
 
 def remove_schedule(name: str, workspace: "Workspace | None" = None) -> bool:
-    """Remove a dynamic schedule by name."""
+    """Remove a dynamic schedule source manifest by name.
+
+    A generated projection winning the read union is replicated remote state,
+    not delete authority. Removing a stale same-named source in that case
+    would falsely report success while the visible manifest remained.
+    """
     target_dir = dynamic_schedules_dir(workspace)
     slug = name.strip()
     if slug.endswith(".json"):
         slug = slug[:-5]
-    p = target_dir / f"{slug}.json"
-    if p.is_file():
+    rel = f"{slug}.json"
+    p = target_dir / rel
+    effective = effective_file_entry(target_dir, rel)
+    if effective is not None and effective.origin == "projection":
+        raise PermissionError(
+            "schedule is a newer replicated projection; delete the source on its owning host"
+        )
+    if effective is not None and p.is_file():
         p.unlink()
         return True
     return False
@@ -936,8 +960,21 @@ def _finalize(claimed: List[Dict[str, Any]], results: List[Dict[str, Any]], ws: 
                 dirty = True
             continue
         if item.get("one_shot"):
-            remove_schedule(name, ws)
-            if not failed:
+            try:
+                removed = remove_schedule(name, ws)
+            except PermissionError as exc:
+                # A replicated projection is executable input on an owner
+                # failover host, but it is not ordinary delete authority.
+                # Routine integrations can turn exact-version consumption into
+                # a sync-layer tombstone; ordinary verb manifests cannot do so
+                # here. Fail loudly and leave job state visible instead of
+                # crashing the whole schedule tick.
+                removed = False
+                print(f"[!] one-shot schedule '{name}' not consumed: {exc}", file=sys.stderr)
+            slug = name[:-5] if name.endswith(".json") else name
+            visible = effective_file_entry(
+                dynamic_schedules_dir(ws), f"{slug}.json") is not None
+            if not failed and (removed or not visible):
                 state.get("jobs", {}).pop(name, None)
             dirty = True
     if dirty:
