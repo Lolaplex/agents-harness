@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
+import hashlib
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -125,6 +127,48 @@ class TestSchedule(unittest.TestCase):
         remaining = list_dynamic_schedules()
         self.assertEqual(len(remaining), 1)
         self.assertEqual(remaining[0]["name"], "future_task")
+
+    def test_projected_one_shot_consumption_refusal_does_not_crash_tick(self):
+        """A generated one-shot copy is executable input, not delete authority."""
+        root = os.path.join(self.temp_dir, "projection")
+        os.makedirs(root, exist_ok=True)
+        body = (json.dumps({
+            "name": "replicated_once",
+            "at": "2026-09-05T11:59:00Z",
+            "one_shot": True,
+            "cadence": "one_shot",
+            "verb": "python -c \"print('replicated')\"",
+            "rests_on": "fixture replicated one-shot",
+        }, indent=2) + "\n").encode("utf-8")
+        with open(os.path.join(root, "replicated_once.json"), "wb") as handle:
+            handle.write(body)
+        manifest = {
+            "version": 1,
+            "files": {
+                "replicated_once.json": {
+                    "ord": "0000000002000.00000.nodeTest",
+                    "ms": 2000,
+                    "deleted": False,
+                    "host": "nodeTest",
+                    "sha256": hashlib.sha256(body).hexdigest(),
+                    "encoding": "utf-8",
+                    "size": len(body),
+                    "mtime_ms": 2000,
+                },
+            },
+        }
+        with open(os.path.join(root, "index.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+
+        base = datetime(2026, 9, 5, 12, 0, 0, tzinfo=timezone.utc)
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
+            executed = tick(base_time=base)
+        self.assertEqual(len(executed), 1)
+        self.assertEqual(executed[0]["result"]["status"], "SUCCESS")
+        self.assertIn("not consumed", stderr.getvalue())
+        self.assertTrue(os.path.isfile(os.path.join(root, "replicated_once.json")))
+        self.assertFalse(os.path.isfile(os.path.join(self.temp_dir, "replicated_once.json")))
 
     def test_text_reminder_timeout_defaults_to_300(self):
         item = add_schedule(name="rem", at="+10m", text="hi", channel="http", user="1")
