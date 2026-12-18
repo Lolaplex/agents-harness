@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `pre_pr` strips wrapping quotes from Windows `shlex.split` tokens: a quoted `-c` body ran as a string literal and produced empty stdout.
 - Tests pin `AGENTS_HOST_DIR` instead of the removed `AGENTS_HOME` alias; the internal-dirs fixture uses host infra (`run/`) rather than the host root; the pinned-verbs map covers the new `bg`/`proc` commands.
+- Tool-round caps now scale with the selected turn mode (`fast` 12, `auto`/`agent` 40, `deep` 80) unless `--max-tool-rounds` or `AGENTS_MAX_TOOL_ROUNDS` explicitly overrides them, preventing premature forced synthesis on multi-step research and coding turns.
+- Stdio MCP child servers inherit `AGENTS_TRACES_PARENT_TRACED=1` by default so nested `agents-traces` auto-instrumentation does not duplicate harness `call_job` tool events; server-specific env config may still explicitly override the marker.
+- `list_catalog` suppresses redundant `mcp.browser` CLI mirrors when live `mcp.agents-browser.*` MCP tools are present, while retaining the explicit `mcp.browser.argv` query escape and direct backwards-compatible invocation.
 
 ### Added
 - `mcp.model` module (`python -m runner.model`): persistent workspace provider/model switch. `use --provider <name> [--model <id>]` writes the pick to `<ws>/config.json` under `model`; `current`, `list`, `clear` inspect or remove it. Resolution order — provider: `--provider` > `LLM_PROVIDER` > workspace pick > `openai.default`; model: `--model` > workspace pick > `LLM_MODEL` > manifest model. `runner.loop` and `get_provider` honor the pick when no explicit flag/env applies.

@@ -92,6 +92,84 @@ class TestToolsets(unittest.TestCase):
         self.assertTrue(all(ln.split("\t")[0].startswith("skill.") for ln in lines))
         self.assertTrue(lines)
 
+    def test_list_catalog_dedupes_browser_cli_mirrors_when_live_remote_exists(self):
+        from unittest.mock import patch
+
+        rows = [
+            {
+                "name": "mcp.browser",
+                "kind": "mcp",
+                "when": "on_request",
+                "verb": "python -m agents_browser",
+                "rests_on": "browser cli",
+            },
+            {
+                "name": "mcp.browser.browser_open",
+                "kind": "mcp",
+                "when": "on_request",
+                "verb": "python -m agents_browser open",
+                "rests_on": "browser cli open",
+            },
+            {
+                "name": "mcp.agents-browser.browser_open",
+                "kind": "mcp_remote",
+                "when": "on_request",
+                "verb": "mcp://agents-browser/browser_open",
+                "rests_on": "open browser",
+                "mcp_server": "agents-browser",
+                "mcp_tool": "browser_open",
+            },
+        ]
+
+        def names(out):
+            return {
+                ln.split("\t", 1)[0]
+                for ln in str(out.text).splitlines()
+                if ln.strip() and "\t" in ln
+            }
+
+        with patch("runner.cordis_tools.list_modules", return_value=rows):
+            all_names = names(_call("list_catalog", {}, workspace=self.ws))
+            query_names = names(_call("list_catalog", {"query": "mcp.browser"}, workspace=self.ws))
+            argv_names = names(_call("list_catalog", {"query": "mcp.browser.argv"}, workspace=self.ws))
+
+        self.assertIn("mcp.agents-browser.browser_open", all_names)
+        self.assertNotIn("mcp.browser", all_names)
+        self.assertNotIn("mcp.browser.browser_open", all_names)
+        self.assertIn("mcp.agents-browser.browser_open", query_names)
+        self.assertNotIn("mcp.browser", query_names)
+        self.assertIn("mcp.browser", argv_names)
+        self.assertNotIn("mcp.agents-browser.browser_open", argv_names)
+
+    def test_list_catalog_keeps_browser_cli_mirrors_without_live_remote(self):
+        from unittest.mock import patch
+
+        rows = [
+            {
+                "name": "mcp.browser",
+                "kind": "mcp",
+                "when": "on_request",
+                "verb": "python -m agents_browser",
+                "rests_on": "browser cli",
+            },
+            {
+                "name": "mcp.browser.browser_open",
+                "kind": "mcp",
+                "when": "on_request",
+                "verb": "python -m agents_browser open",
+                "rests_on": "browser cli open",
+            },
+        ]
+        with patch("runner.cordis_tools.list_modules", return_value=rows):
+            out = _call("list_catalog", {}, workspace=self.ws)
+        names = {
+            ln.split("\t", 1)[0]
+            for ln in str(out.text).splitlines()
+            if ln.strip() and "\t" in ln
+        }
+        self.assertIn("mcp.browser", names)
+        self.assertIn("mcp.browser.browser_open", names)
+
     def test_room_mode_filters_personal_memory_but_keeps_repo_and_code_tools(self):
         out = _call("list_catalog", {}, workspace=self.ws, room_mode=True)
         names = {
