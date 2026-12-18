@@ -7,11 +7,13 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from runner.loop import (
     LOOP_TRAILER_MARKER,
     _parse_text_tool_calls,
+    _resolve_max_tool_rounds,
     build_payload,
     main as loop_main,
     resolve_identity_store,
@@ -392,6 +394,26 @@ class TestModulesAndLoop(unittest.TestCase):
             self.assertIn("final answer", out.getvalue())
             self.assertGreaterEqual(len(seen_models), 2)
             self.assertEqual(set(seen_models), {"picked/model-x"})
+
+    def test_resolve_max_tool_rounds_precedence_and_mode_defaults(self):
+        def args(cli=None, mode="auto"):
+            return SimpleNamespace(max_tool_rounds=cli, turn_mode=mode)
+
+        with patch.dict(os.environ, {"AGENTS_MAX_TOOL_ROUNDS": "9"}, clear=True):
+            self.assertEqual(_resolve_max_tool_rounds(args(4)), 4)
+            self.assertEqual(_resolve_max_tool_rounds(args(0)), 1)
+            self.assertEqual(_resolve_max_tool_rounds(args()), 9)
+        with patch.dict(os.environ, {"AGENTS_MAX_TOOL_ROUNDS": "0"}, clear=True):
+            self.assertEqual(_resolve_max_tool_rounds(args(mode="deep")), 1)
+        with patch.dict(os.environ, {"AGENTS_MAX_TOOL_ROUNDS": ""}, clear=True):
+            for mode, expected in (
+                ("fast", 12),
+                ("auto", 40),
+                ("agent", 40),
+                ("deep", 80),
+            ):
+                with self.subTest(mode=mode):
+                    self.assertEqual(_resolve_max_tool_rounds(args(mode=mode)), expected)
 
     def test_max_tool_rounds_forces_synthesis(self):
         seen_requests = []

@@ -724,6 +724,7 @@ def _stdio_child_env(spec: dict[str, Any]) -> dict[str, str]:
         value = os.environ.get(key)
         if value and not _NEVER_FORWARD.match(key):
             base[key] = str(value)
+    base.setdefault("AGENTS_TRACES_PARENT_TRACED", "1")
     spec_env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
     for key, value in spec_env.items():
         base[str(key)] = str(value)

@@ -157,6 +157,17 @@ def _parse_actor_json(raw: str) -> dict[str, Any]:
     return {str(k): (str(v) if v is not None else "") for k, v in data.items()}
 
 
+def _resolve_max_tool_rounds(args: argparse.Namespace) -> int:
+    explicit = getattr(args, "max_tool_rounds", None)
+    if explicit is not None:
+        return max(1, int(explicit))
+    raw_env = os.environ.get("AGENTS_MAX_TOOL_ROUNDS", "").strip()
+    if raw_env:
+        return max(1, int(raw_env))
+    mode = str(getattr(args, "turn_mode", "auto") or "auto").strip().lower()
+    return {"fast": 12, "agent": 40, "deep": 80}.get(mode, 40)
+
+
 def _room_mode(args: argparse.Namespace) -> bool:
     if bool(getattr(args, "room_mode", False)):
         return True
@@ -1528,8 +1539,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-tool-rounds",
         type=int,
-        default=int(os.environ.get("AGENTS_MAX_TOOL_ROUNDS", "12")),
-        help="Cap on tool-call rounds. The last round strips tools and asks for a final answer (default: 12).",
+        default=None,
+        help="Cap on tool-call rounds. The last round strips tools and asks for a final answer (default: fast 12, auto/agent 40, deep 80; AGENTS_MAX_TOOL_ROUNDS overrides).",
     )
     parser.add_argument(
         "--seal",
@@ -1872,7 +1883,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         )
 
     req = turn_request(messages, tools or None)
-    max_rounds = max(1, getattr(args, "max_tool_rounds", 12))
+    max_rounds = _resolve_max_tool_rounds(args)
     steer_offset = 0
 
     def drain_steering() -> int:

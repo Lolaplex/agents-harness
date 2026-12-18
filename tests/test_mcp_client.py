@@ -16,6 +16,7 @@ from runner.mcp_client import (
     _clean_instructions,
     _session_instructions,
     _stale_disk_cache,
+    _stdio_child_env,
     _trust_state_fingerprint,
     _trusted_instruction_servers,
     interpolate,
@@ -38,6 +39,13 @@ class TestMcpClient(unittest.TestCase):
         with patch.dict(os.environ, {"GITHUB_TOKEN": "gh_secret"}):
             self.assertEqual(interpolate("Bearer ${GITHUB_TOKEN}"), "Bearer gh_secret")
             self.assertEqual(interpolate("${MISSING}"), "")
+
+    def test_stdio_child_marks_parent_traced_and_spec_can_override(self):
+        with patch.dict(os.environ, {}, clear=True):
+            default_env = _stdio_child_env({})
+            override_env = _stdio_child_env({"env": {"AGENTS_TRACES_PARENT_TRACED": "0"}})
+        self.assertEqual(default_env.get("AGENTS_TRACES_PARENT_TRACED"), "1")
+        self.assertEqual(override_env.get("AGENTS_TRACES_PARENT_TRACED"), "0")
 
     def test_allow_deny_globs(self):
         cfg = {
