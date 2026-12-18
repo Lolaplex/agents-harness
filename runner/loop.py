@@ -26,6 +26,7 @@ from .cordis_tools import is_cordis_tool, receipt_for, run_cordis_tool
 from .fence import FENCE_SYSTEM_NOTE, HarnessError, HarnessMessage, fence_untrusted, present_tool_result
 from .delivery import ReactionDeltaSink, bind_delivery, emit_sideband
 from .executor import execute_job, list_schedules
+from .failover import FailoverPolicy
 from .modules import (
     find_module,
     list_modules,
@@ -1481,8 +1482,23 @@ def _complete_once(
     metadata: dict[str, Any] | None = None,
 ) -> CompletionResult:
     t0 = time.perf_counter()
+    failover_configured = bool(os.environ.get("AGENTS_FALLBACK_PROVIDERS", "").strip())
+    failover_enabled = _env_truthy("AGENTS_FAILOVER") or failover_configured
+
+    def failover_event(event_type: str, **fields: Any) -> None:
+        if session:
+            fields.setdefault("session", session)
+        emit_sideband(event_type, **fields)
+
+    policy = FailoverPolicy(
+        provider,
+        provider_factory=get_provider,
+        event_sink=failover_event,
+        on_status=req.on_status,
+        enabled=failover_enabled,
+    )
     try:
-        result = provider.complete(req)
+        result = policy.complete(req)
     finally:
         if isinstance(req.on_delta, ReactionDeltaSink):
             req.on_delta.flush()
