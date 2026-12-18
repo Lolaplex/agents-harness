@@ -1,0 +1,39 @@
+{
+  "name": "persona.send",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.persona_tool send",
+  "rests_on": "signed A2A store envelope when available, workspace inbox handoff otherwise; exit 0 = sent",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 30,
+  "as_tool": true,
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "to": {
+        "type": "string",
+        "description": "Target persona id. The sender is AGENTS_PERSONA and cannot be set."
+      },
+      "body": {
+        "type": "string",
+        "description": "Message body for the target persona"
+      },
+      "conversation": {
+        "type": "string",
+        "description": "Optional A2A conversation id"
+      },
+      "parent": {
+        "type": "string",
+        "description": "Optional parent A2A message id for a conversation continuation"
+      },
+      "kind": {
+        "type": "string",
+        "enum": ["request", "handoff", "note"],
+        "description": "Persona message kind metadata (default request)"
+      }
+    },
+    "required": ["to", "body"]
+  }
+}

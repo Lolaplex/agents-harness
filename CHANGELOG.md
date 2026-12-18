@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-turn reasoning override: `runner.loop --reasoning auto|off|low|medium|high` (`HARNESS_REASONING` sets the default). `auto` preserves provider-manifest behavior; explicit turns send `reasoning.enabled` plus optional `effort` on every completion request in the turn.
 - Persistent module-catalog snapshots in `<host>/cache/catalog-cache[-<ws>].json` (`AGENTS_CATALOG_CACHE_SEC`, default 300). The key tracks module manifests, MCP config layers, `active_skills.json`, probed package origins, and catalog env switches; a warm snapshot skips help-json and MCP discovery processes during prompt assembly. External MCP schema cache default TTL is now 300 seconds.
 - Early structured `status` sideband (`loading context...`) at the start of completion turns, before provider/catalog/prompt assembly, so streaming clients show activity instead of a frozen cold start.
+- `persona.send` Cordis module and CLI verb: sends one unspoofable persona message as a signed canonical A2A store envelope when the workspace store, Klanker lane, agents-wire, and host device key are available, with a workspace-inbox handoff fallback for standalone harness installs. `persona.inbox` now surfaces pending signed A2A messages beside legacy tasks without changing the existing `tasks` shape.
 
 ### Removed
 - Obsolete bundled `acp.cursor` provider stub. Hosts no longer see an uneditable fake Cursor provider in provider pickers; the `AcpProvider` class remains for direct manifests/tests.
