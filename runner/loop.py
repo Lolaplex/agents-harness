@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from .attachments import render_user_content, vision_enabled
 from .catalog import catalog_full_enabled, compact_catalog_rows, render_capability_instructions
+from .compaction import build_compaction_frame, compact_mid_turn, resolve_context_window
 from .cordis_tools import is_cordis_tool, receipt_for, run_cordis_tool
 from .fence import FENCE_SYSTEM_NOTE, HarnessError, HarnessMessage, fence_untrusted, present_tool_result
 from .delivery import ReactionDeltaSink, bind_delivery, emit_sideband
@@ -558,6 +559,24 @@ def _record_llm_usage(
             metadata=dict(metadata) if metadata else None,
         )
         TraceStore().append(event)
+    except Exception:
+        pass
+
+
+def _record_compaction(session: str, frame: dict[str, Any]) -> None:
+    if not session:
+        return
+    try:
+        from agents_traces.models import TraceEvent
+        from agents_traces.store import TraceStore
+
+        TraceStore().append(
+            TraceEvent(
+                session=session,
+                type="compaction",
+                metadata=dict(frame),
+            )
+        )
     except Exception:
         pass
 
@@ -1895,6 +1914,12 @@ def _main_impl(argv: list[str] | None = None) -> int:
     completion_extra = _reasoning_extra(args.reasoning)
     if turn_tier == "fast" and args.reasoning == "auto":
         completion_extra = _reasoning_extra("off")
+    compaction_enabled = os.environ.get("AGENTS_COMPACTION", "1").strip().lower() not in {
+        "0",
+        "false",
+        "off",
+        "no",
+    }
     turn_run = os.environ.get("AGENTS_RUN_ID", "").strip() or f"run_{uuid.uuid4().hex[:16]}"
     os.environ["AGENTS_RUN_ID"] = turn_run
     os.environ["AGENTS_SESSION_ID"] = session
@@ -1935,6 +1960,37 @@ def _main_impl(argv: list[str] | None = None) -> int:
         if additions:
             messages.extend(additions)
         return len(additions)
+
+    def compact_followup_messages() -> dict[str, Any] | None:
+        nonlocal messages
+        if not compaction_enabled:
+            return None
+        compacted, stats = compact_mid_turn(
+            messages,
+            context_window=resolve_context_window(model_override or ""),
+        )
+        if stats is None:
+            return None
+        messages = compacted
+        emit_sideband("compaction", **stats)
+        summary = ""
+        if stats.get("tier") == 2:
+            summary = next(
+                (
+                    str(msg.get("content") or "")
+                    for msg in compacted
+                    if str(msg.get("content") or "").startswith("[Compacted Working State]")
+                ),
+                "",
+            )
+        if not summary:
+            summary = (
+                "Mid-turn context compaction: "
+                f"{stats.get('messages_compacted', 0)} bulky tool outputs compressed "
+                f"({stats.get('before_tokens', 0)} -> {stats.get('after_tokens', 0)} estimated tokens)."
+            )
+        _record_compaction(session, build_compaction_frame(session, stats, summary))
+        return stats
 
     last_scratch = ""
     if _interrupted():
@@ -2007,6 +2063,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                         steering_at,
                         {"role": "assistant", "content": result.text or None},
                     )
+                    compact_followup_messages()
                     try:
                         result = _complete_once(
                             provider,
@@ -2037,6 +2094,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     messages.append({"role": "assistant", "content": result.text or None})
                     messages.append({"role": "user", "content": _repair_notice(unrepaired)})
                     drain_steering()
+                    compact_followup_messages()
                     try:
                         result = _complete_once(
                             provider,
@@ -2117,6 +2175,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             if decision.budget_hint:
                 notice += "\n" + decision.budget_hint
             messages.append({"role": "user", "content": notice})
+        compact_followup_messages()
         try:
             result = _complete_once(
                 provider,
