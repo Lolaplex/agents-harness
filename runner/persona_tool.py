@@ -1,9 +1,10 @@
-"""Persona messaging Cordis verbs: list, inbox, ask, handoff, reply.
+"""Persona messaging Cordis verbs: list, inbox, send, ask, handoff, reply.
 
 ``python -m runner.persona_tool <verb>`` is the CLI the ``persona.*`` module
 manifests invoke. It rides the ``agents_workspace.inbox`` message schema
-(thread_id, hop/max_hops, mode ask|handoff, peer policy) — the executor only
-sees exit codes.
+(thread_id, hop/max_hops, mode ask|handoff, peer policy) and, when the host
+has the signed store lane, canonical A2A envelopes — the executor only sees
+exit codes.
 
 Guardrails:
 - ``from_persona`` is ``AGENTS_PERSONA`` from the environment, never an arg a
@@ -17,9 +18,12 @@ Guardrails:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import sqlite3
 import sys
+import uuid
 from typing import Any
 
 from . import delegate
@@ -101,6 +105,56 @@ def cmd_list(_args: argparse.Namespace) -> int:
     return _out({"ok": True, "personas": _persona_rows(_ws())})
 
 
+def _a2a_support() -> dict[str, Any] | None:
+    try:
+        from agents_store.db import connect
+        from agents_wire.a2a import sign_a2a_message
+        from klanker.a2a_store import append_a2a_message, project_a2a_threads
+        from klanker.oplog_auth import device_secret_bytes
+    except ImportError:
+        return None
+
+    def all_messages(conn) -> list[dict[str, Any]]:
+        return [
+            message
+            for thread in project_a2a_threads(conn)
+            for message in thread.get("messages", [])
+        ]
+
+    return {
+        "connect": connect,
+        "sign": sign_a2a_message,
+        "append": append_a2a_message,
+        "messages": all_messages,
+        "device_secret": device_secret_bytes,
+    }
+
+
+def _open_a2a_lane(ws) -> dict[str, Any] | None:
+    support = _a2a_support()
+    if support is None or not ws.store_db.is_file():
+        return None
+    secret, did = support["device_secret"]()
+    if not secret or not did:
+        return None
+    conn = support["connect"](ws.store_db, check_same_thread=False)
+    return dict(support, conn=conn, secret=secret, did=did)
+
+
+def _pending_a2a_messages(ws, persona: str) -> list[dict[str, Any]]:
+    if not ws.store_db.is_file():
+        return []
+    try:
+        from klanker.a2a_dispatch import list_pending_a2a
+    except ImportError:
+        return []
+    conn = sqlite3.connect(ws.store_db.as_uri() + "?mode=ro", uri=True)
+    try:
+        return list_pending_a2a(conn, target_personas={persona})
+    finally:
+        conn.close()
+
+
 def cmd_inbox(args: argparse.Namespace) -> int:
     from agents_workspace.inbox import list_inbox
 
@@ -111,7 +165,11 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     tasks = list_inbox(ws, persona)
     if args.status:
         tasks = [t for t in tasks if t.get("status") == args.status]
-    return _out({"ok": True, "persona": persona, "tasks": tasks})
+    out = {"ok": True, "persona": persona, "tasks": tasks}
+    a2a_messages = _pending_a2a_messages(ws, persona)
+    if a2a_messages:
+        out["a2a_messages"] = a2a_messages
+    return _out(out)
 
 
 def _spawn_persona_turn(to: str, prompt: str, task_id: str, thread_id: str) -> str:
@@ -132,6 +190,174 @@ def _bind_before_spawn() -> None:
         delegate.bind_parent_session()
     except delegate.DelegateError as exc:
         raise SystemExit(_err(str(exc)))
+
+
+def _message_subject(body: str) -> str:
+    first = str(body or "").strip().splitlines()[0] if str(body or "").strip() else ""
+    return (first or "persona message")[:80]
+
+
+def _a2a_send(args: argparse.Namespace, ws) -> dict[str, Any] | None:
+    lane = _open_a2a_lane(ws)
+    if lane is None:
+        return None
+    conn = lane["conn"]
+    try:
+        sender_persona = _sender()
+        if not sender_persona:
+            raise ValueError("send needs AGENTS_PERSONA")
+        from agents_workspace.inbox import _check_peer
+
+        if sender_persona != args.to:
+            _check_peer(ws, sender_persona, args.to)
+        host_id = ws.host.host_id()
+        ws_id = str(ws.id or "")
+        sender_hop = f"{sender_persona}@{ws_id}"
+        parent = None
+        if args.parent:
+            parent = next(
+                (
+                    env
+                    for env in lane["messages"](conn)
+                    if str(env.get("message_id") or "") == args.parent
+                ),
+                None,
+            )
+            if parent is None:
+                raise ValueError(f"missing_parent: {args.parent}")
+
+        target_endpoint = {
+            "did": None,
+            "host_id": host_id,
+            "ws_id": ws_id,
+            "persona": args.to,
+        }
+        wire_kind = "request"
+        if parent is not None:
+            conversation_id = str(parent.get("conversation_id") or "")
+            if args.conversation and args.conversation != conversation_id:
+                raise ValueError(
+                    f"conversation mismatch: parent is {conversation_id!r}, got {args.conversation!r}"
+                )
+            root_task_id = str(parent.get("root_task_id") or "")
+            parent_lineage = [str(hop) for hop in (parent.get("lineage") or [])]
+            lineage = list(parent_lineage)
+            if not lineage or lineage[-1] != sender_hop:
+                lineage.append(sender_hop)
+            hop_count = int(parent.get("hop_count") or 0) + 1
+            parent_budget = parent.get("budget") or {}
+            budget = {
+                "max_messages": int(parent_budget.get("max_messages") or 32),
+                "max_fanout": int(parent_budget.get("max_fanout") or 4),
+            }
+            max_hops = int(parent.get("max_hops") or _max_hops())
+            for endpoint in (parent.get("from"), parent.get("to")):
+                if isinstance(endpoint, dict) and str(endpoint.get("persona") or "") == args.to:
+                    target_endpoint = dict(endpoint)
+                    break
+            target_ws = str(target_endpoint.get("ws_id") or ws_id)
+            target_hop = f"{args.to}@{target_ws}"
+            if sender_hop in parent_lineage or target_hop in parent_lineage:
+                wire_kind = "reply"
+        else:
+            conversation_id = args.conversation or f"conv_{uuid.uuid4().hex}"
+            root_task_id = f"root_{uuid.uuid4().hex}"
+            lineage = [sender_hop]
+            hop_count = _hop()
+            budget = {"max_messages": 32, "max_fanout": 4}
+            max_hops = _max_hops()
+
+        message_id = f"msg_{uuid.uuid4().hex}"
+        idem_basis = {
+            "conversation_id": conversation_id,
+            "parent_message_id": args.parent or "",
+            "from": sender_persona,
+            "to": args.to,
+            "kind": args.kind,
+            "body": args.body,
+        }
+        idempotency_key = "idem_" + hashlib.sha256(
+            json.dumps(idem_basis, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        envelope = lane["sign"](
+            lane["secret"],
+            message_id=message_id,
+            conversation_id=conversation_id,
+            root_task_id=root_task_id,
+            kind=wire_kind,
+            to=target_endpoint,
+            sender={
+                "host_id": host_id,
+                "ws_id": ws_id,
+                "persona": sender_persona,
+            },
+            lineage=lineage,
+            hop_count=hop_count,
+            max_hops=max_hops,
+            budget=budget,
+            idempotency_key=idempotency_key,
+            parent_message_id=args.parent or None,
+            payload={
+                "subject": _message_subject(args.body),
+                "text": args.body,
+                "metadata": {"persona_kind": args.kind},
+            },
+        )
+        appended = lane["append"](
+            conn,
+            envelope,
+            trusted_signers={str((envelope.get("auth") or {}).get("signer") or lane["did"])},
+            actor="persona-send",
+        )
+        return {
+            "ok": True,
+            "transport": "a2a_store",
+            "message_id": str(appended.get("message_id") or message_id),
+            "conversation_id": conversation_id,
+            "to": args.to,
+            "from": sender_persona,
+            "hop": _hop(),
+        }
+    finally:
+        conn.close()
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    args.to = str(args.to or "").strip()
+    _hop_guard()
+    _self_guard(args.to)
+    ws = _ws()
+    try:
+        a2a_result = _a2a_send(args, ws)
+    except Exception as exc:
+        raise SystemExit(_err(f"a2a send failed: {exc}"))
+    if a2a_result is not None:
+        return _out(a2a_result)
+
+    from agents_workspace.inbox import create_task
+
+    task = create_task(
+        ws,
+        args.to,
+        args.body,
+        from_persona=_sender(),
+        to_persona=args.to,
+        thread_id=args.conversation or "",
+        mode="handoff",
+        hop=_hop(),
+        max_hops=_max_hops(),
+    )
+    return _out(
+        {
+            "ok": True,
+            "transport": "workspace_inbox",
+            "task_id": task["id"],
+            "thread_id": task["thread_id"],
+            "to": args.to,
+            "from": _sender(),
+            "hop": _hop(),
+        }
+    )
 
 
 def cmd_ask(args: argparse.Namespace) -> int:
@@ -248,6 +474,21 @@ _HELP_JSON = {
                 },
             },
         },
+        "send": {
+            "usage": "send TO BODY [--conversation CONV_ID] [--parent MSG_ID] [--kind request|handoff|note]",
+            "side_effects": "mutating",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string"},
+                    "body": {"type": "string"},
+                    "conversation": {"type": "string"},
+                    "parent": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["request", "handoff", "note"]},
+                },
+                "required": ["to", "body"],
+            },
+        },
         "ask": {
             "usage": "ask TO PROMPT [--timeout SEC]",
             "side_effects": "mutating",
@@ -305,6 +546,14 @@ def main(argv: list[str] | None = None) -> int:
     ib.add_argument("persona", nargs="?", default="")
     ib.add_argument("--status", default="")
     ib.set_defaults(fn=cmd_inbox)
+
+    sd = sub.add_parser("send")
+    sd.add_argument("to")
+    sd.add_argument("body")
+    sd.add_argument("--conversation", default="")
+    sd.add_argument("--parent", default="")
+    sd.add_argument("--kind", default="request", choices=("request", "handoff", "note"))
+    sd.set_defaults(fn=cmd_send)
 
     ak = sub.add_parser("ask")
     ak.add_argument("to")
