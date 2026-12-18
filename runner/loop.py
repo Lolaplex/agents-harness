@@ -42,6 +42,7 @@ from .memory_rules import memory_rules_prompt_block
 from .pinned import pinned_verbs_prompt_block
 from .recall import recall_message, recall_prompt_line
 from .router import classify_turn, is_pure_conversational
+from .loop_governor import LoopGovernor
 
 
 def _assemble(
@@ -166,6 +167,20 @@ def _resolve_max_tool_rounds(args: argparse.Namespace) -> int:
         return max(1, int(raw_env))
     mode = str(getattr(args, "turn_mode", "auto") or "auto").strip().lower()
     return {"fast": 12, "agent": 40, "deep": 80}.get(mode, 40)
+
+
+def _explicit_max_tool_rounds(args: argparse.Namespace) -> int | None:
+    explicit = getattr(args, "max_tool_rounds", None)
+    if explicit is not None:
+        return max(1, int(explicit))
+    raw_env = os.environ.get("AGENTS_MAX_TOOL_ROUNDS", "").strip()
+    if raw_env:
+        return max(1, int(raw_env))
+    return None
+
+
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _room_mode(args: argparse.Namespace) -> bool:
@@ -677,6 +692,14 @@ def _replay_snippet(text: str, limit: int = 500) -> str:
     return head + "\n" + ref
 
 
+class ToolRoundMessages(list[dict[str, Any]]):
+    """Tool messages plus loop-local outcome metadata for the governor."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.round_status: list[dict[str, bool]] = []
+
+
 def _run_tool_calls(
     calls: list[Any],
     *,
@@ -699,7 +722,7 @@ def _run_tool_calls(
     read-only batches."""
     from concurrent.futures import ThreadPoolExecutor
 
-    messages: list[dict[str, Any]] = []
+    messages = ToolRoundMessages()
     batch: list[dict[str, Any]] = []
 
     parsed: list[dict[str, Any]] = []
@@ -769,6 +792,7 @@ def _run_tool_calls(
         outcome_ok: bool,
         artifact_refs: list[dict[str, Any]],
         duration_ms: float,
+        cache_hit: bool = False,
     ) -> None:
         name = item["name"]
         call_id = item["call_id"]
@@ -808,6 +832,7 @@ def _run_tool_calls(
                 "content": presented,
             }
         )
+        messages.round_status.append({"ok": ok, "cache_hit": cache_hit})
 
     def _consume_outcome(item: dict[str, Any], outcome: Any, duration_ms: float) -> None:
         content = outcome.text
@@ -902,6 +927,7 @@ def _run_tool_calls(
                     outcome_ok=True,
                     artifact_refs=[],
                     duration_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                    cache_hit=True,
                 )
             else:
                 outcome, duration_ms = _exec_item(item)
@@ -1540,7 +1566,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
         "--max-tool-rounds",
         type=int,
         default=None,
-        help="Cap on tool-call rounds. The last round strips tools and asks for a final answer (default: fast 12, auto/agent 40, deep 80; AGENTS_MAX_TOOL_ROUNDS overrides).",
+        help="Explicit hard cap on tool-call rounds (AGENTS_MAX_TOOL_ROUNDS). Without it the adaptive governor extends productive rounds up to the emergency cap.",
+    )
+    parser.add_argument(
+        "--unbounded",
+        action="store_true",
+        default=_env_truthy("AGENTS_UNBOUNDED"),
+        help="Let productive tool rounds auto-extend up to the emergency cap (default: AGENTS_UNBOUNDED).",
     )
     parser.add_argument(
         "--seal",
@@ -1883,7 +1915,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
         )
 
     req = turn_request(messages, tools or None)
-    max_rounds = _resolve_max_tool_rounds(args)
+    governor = LoopGovernor(
+        mode=turn_tier,
+        explicit_max_rounds=_explicit_max_tool_rounds(args),
+        unbounded=bool(getattr(args, "unbounded", False)),
+    )
     steer_offset = 0
 
     def drain_steering() -> int:
@@ -1948,8 +1984,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         "off",
         "no",
     }
+    governor_stop = False
 
-    for _round in range(max_rounds):
+    while True:
         if _interrupted():
             print("[!] interrupted", file=sys.stderr)
             _emit_trailer(
@@ -2013,6 +2050,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                         last_scratch = result.text.strip()
                     continue
             break
+        prev_receipts = len(turn_receipts)
         tool_msgs = _run_tool_calls(
             result.tool_calls,
             session=session,
@@ -2029,6 +2067,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
             artifacts=turn_artifacts,
             run=turn_run,
         )
+        decision = governor.record_round(
+            result.tool_calls,
+            tool_msgs,
+            new_receipts=len(turn_receipts) - prev_receipts,
+        )
+        if decision.checkpoint:
+            emit_sideband("checkpoint", **decision.checkpoint)
         messages.append(
             {
                 "role": "assistant",
@@ -2051,15 +2096,27 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 0
         if turn_clarifies:
             break
-        is_last = _round >= max_rounds - 1
-        round_tools = None if is_last else tools
-        if is_last:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "[System Notice: Tool execution round limit reached. Please synthesize your final response now: summarize what was completed, note any tool issues, and answer the user.]",
-                }
+        governor_stop = decision.action in ("stop_stall", "stop_cap")
+        round_tools = None if governor_stop else tools
+        if decision.action == "nudge":
+            notice = decision.nudge_message or "Change strategy or wrap up."
+            if decision.budget_hint:
+                notice += "\n" + decision.budget_hint
+            messages.append({"role": "user", "content": f"[System Notice: {notice}]"})
+        elif governor_stop:
+            if decision.action == "stop_stall":
+                reason = decision.stop_reason or "tool rounds stopped making progress"
+            else:
+                reason = decision.stop_reason or "tool round cap reached"
+            prefix = "Tool execution stalled" if decision.action == "stop_stall" else "Tool execution round limit reached"
+            notice = (
+                f"[System Notice: {prefix}: {reason}. Tools are now disabled. "
+                "Please synthesize your final response now: summarize what was completed, "
+                "note any tool issues, and answer the user.]"
             )
+            if decision.budget_hint:
+                notice += "\n" + decision.budget_hint
+            messages.append({"role": "user", "content": notice})
         try:
             result = _complete_once(
                 provider,
@@ -2083,8 +2140,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
         if (result.text or "").strip():
             last_scratch = result.text.strip()
+        if governor_stop:
+            break
 
-    if result.tool_calls and not (result.text or "").strip():
+    if result.tool_calls and not (result.text or "").strip() and not governor_stop:
         tool_msgs = _run_tool_calls(
             result.tool_calls,
             session=session,
