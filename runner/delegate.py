@@ -313,6 +313,19 @@ def _provider_key_env(provider: str) -> str:
     return ""
 
 
+def _resolve_workspace_id(workspace_id: str):
+    """Resolve an explicit workspace id to its Workspace, fail closed."""
+    try:
+        from agents_workspace import Host
+    except ImportError as exc:
+        raise DelegateError("agents_workspace unavailable", code=2) from exc
+    host = Host.from_env()
+    clean = (workspace_id or "").strip()
+    if not clean or not host.workspace_exists(clean):
+        raise DelegateError(f"unknown workspace id: {clean!r}", code=2)
+    return host.workspace(clean)
+
+
 def _spawn_env(
     dlg_id: str,
     *,
@@ -321,9 +334,15 @@ def _spawn_env(
     persona: str = "",
     workdir: str = "",
     provider: str = "",
+    workspace_id: str = "",
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
     key_env = _provider_key_env(provider)
-    ws = _resolve_workspace()
+    ws = (
+        _resolve_workspace_id(workspace_id)
+        if (workspace_id or "").strip()
+        else _resolve_workspace()
+    )
     if ws is not None:
         env = ws.env(
             os.environ,
@@ -380,6 +399,23 @@ def _spawn_env(
     if workdir:
         env["AGENTS_WORKDIR"] = workdir
         env["AGENTS_WORKDIR_LOCK"] = "1"
+    if extra_env:
+        for key, value in extra_env.items():
+            key = str(key).strip()
+            if key:
+                env[key] = str(value)
+    if ws is not None and callable(getattr(ws, "is_shared", None)):
+        try:
+            shared = ws.is_shared()
+        except Exception:
+            shared = True  # fail closed: an unreadable member registry is shared
+        if shared:
+            # Shared-workspace privacy invariant: a delegate child has no
+            # authenticated actor edge, so the user plane (private memory,
+            # rules, skills) must never ride along — even if a caller
+            # injected it into the base env or extra_env.
+            env.pop("AGENTS_USER", None)
+            env.pop("AGENTS_USER_DIR", None)
     env["AGENTS_DELEGATE"] = dlg_id
     env["AGENTS_DELEGATE_DEPTH"] = str(depth)
     try:
@@ -417,6 +453,8 @@ def spawn(
     model: str = "",
     persona: str = "",
     workdir: str = "",
+    workspace_id: str = "",
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     task = task.strip()
     if not task:
@@ -440,6 +478,8 @@ def spawn(
         persona=persona,
         workdir=workdir,
         provider=provider,
+        workspace_id=workspace_id,
+        extra_env=extra_env,
     )
     ddir = _root() / dlg_id
     ddir.mkdir(parents=True, exist_ok=True)
@@ -452,6 +492,7 @@ def spawn(
         "model": model,
         "persona": persona,
         "workdir": workdir,
+        "workspace_id": (workspace_id or "").strip(),
         "created": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(ddir / "meta.json", meta)
