@@ -522,6 +522,27 @@ def _record_tool(
         pass
 
 
+def _record_route_decision(session: str, metadata: dict[str, Any]) -> None:
+    if not session:
+        return
+    try:
+        from agents_traces.models import TraceEvent
+        from agents_traces.store import TraceStore
+
+        TraceStore().append(
+            TraceEvent(
+                session=session,
+                type="route.decided",
+                status="ok",
+                metadata=dict(metadata),
+                producer="runner.loop",
+                sync_scope=os.environ.get("AGENTS_TRACE_SYNC_SCOPE", "none"),
+            )
+        )
+    except Exception:
+        pass
+
+
 def _record_llm_usage(
     session: str,
     usage: dict[str, Any] | None,
@@ -736,6 +757,8 @@ def _run_tool_calls(
     room_mode: bool = False,
     artifacts: list[dict[str, Any]] | None = None,
     run: str = "",
+    tool_sequence: list[str] | None = None,
+    first_action_at: list[float | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Route tool_calls through the Cordis tools (closed carrier) with loop
     protection, trace recording, and concurrent execution for independent
@@ -770,6 +793,11 @@ def _run_tool_calls(
             "mutator": mutator,
             "source": _tool_source(name, raw_args) if cordis else name,
         })
+    if parsed:
+        if tool_sequence is not None:
+            tool_sequence.extend(str(item["name"] or "tool") for item in parsed)
+        if first_action_at is not None and first_action_at[0] is None:
+            first_action_at[0] = time.perf_counter()
 
     def _emit_start(item: dict[str, Any]) -> None:
         raw_args = item["raw_args"]
@@ -1807,6 +1835,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         retry_turn = True
         user_text = ""
 
+    turn_started_at = time.perf_counter()
     attachments = [str(item) for item in (args.attach or []) if str(item).strip()]
     session_events: list[Any] | None = None
     pure_conversational = not attachments and is_pure_conversational(user_text)
@@ -2052,6 +2081,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if (result.text or "").strip():
         last_scratch = result.text.strip()
 
+    route_tool_sequence: list[str] = []
+    route_first_action_at: list[float | None] = [None]
     turn_cache: dict[tuple[str, str], tuple[str, str]] = {}
     turn_receipts: list[dict[str, Any]] = []
     turn_clarifies: list[dict[str, Any]] = []
@@ -2154,6 +2185,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             room_mode=room_mode,
             artifacts=turn_artifacts,
             run=turn_run,
+            tool_sequence=route_tool_sequence,
+            first_action_at=route_first_action_at,
         )
         decision = governor.record_round(
             result.tool_calls,
@@ -2246,6 +2279,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             room_mode=room_mode,
             artifacts=turn_artifacts,
             run=turn_run,
+            tool_sequence=route_tool_sequence,
+            first_action_at=route_first_action_at,
         )
         messages.append(
             {
@@ -2374,6 +2409,24 @@ def _main_impl(argv: list[str] | None = None) -> int:
             else:
                 on_status(f"trace not sealed: {seal_error}")
 
+    catalog_rows = 0
+    if turn_tier != "fast":
+        try:
+            catalog_rows = len(list_modules(workspace=ws))
+        except Exception:
+            catalog_rows = 0
+    first_action_ms = None
+    if route_first_action_at[0] is not None:
+        first_action_ms = round((route_first_action_at[0] - turn_started_at) * 1000.0, 1)
+    route_metadata = {
+        "tier": turn_tier,
+        "attachments": len(attachments),
+        "catalog_rows": catalog_rows,
+        "tool_sequence": route_tool_sequence[:32],
+        "time_to_first_action": first_action_ms,
+    }
+    emit_sideband("route.decided", **route_metadata)
+    _record_route_decision(session, route_metadata)
     if turn_artifacts:
         emit_sideband("artifacts", artifacts=turn_artifacts)
     emit(final_text)
