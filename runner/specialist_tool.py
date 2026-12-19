@@ -26,7 +26,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shlex
+import subprocess
 import sys
 from datetime import datetime, timezone
 from typing import Any
@@ -107,6 +110,67 @@ def cmd_list(args: argparse.Namespace) -> int:
     return _out(out)
 
 
+def _parse_dispatch_cmd(template: str) -> list[str]:
+    """Split ``AGENTS_SPECIALIST_DISPATCH_CMD`` like runner/session_gate does.
+
+    The value is an argv template, never a shell string: ``shlex.split``
+    with ``posix`` off on Windows, where a matching pair of quote chars is
+    stripped so a quoted path runs as the path, not a string literal.
+    """
+    try:
+        tokens = shlex.split(template, posix=(os.name != "nt"))
+    except ValueError as exc:
+        raise SystemExit(_err(f"dispatch cmd parse failed: {exc}"))
+    if os.name == "nt":
+        tokens = [
+            t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t
+            for t in tokens
+        ]
+    if not tokens:
+        raise SystemExit(_err("dispatch cmd parsed to an empty argv"))
+    return tokens
+
+
+def _dispatch_external(template: str, specialist: str, brief: str, workspace_id: str) -> int:
+    """Replacement dispatcher contract: run the configured command with
+    ``argv + [specialist, brief]`` (plus ``--workspace-id`` when set) and
+    proxy its stdout JSON object as the tool result.
+
+    Fails loud — nonzero exit, timeout, or stdout that is not exactly one
+    JSON object is an error. There is no fallback and no dual-dispatch:
+    when the seam is configured it owns the dispatch.
+    """
+    argv = _parse_dispatch_cmd(template) + [specialist, brief]
+    if workspace_id:
+        argv += ["--workspace-id", workspace_id]
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SystemExit(_err(f"dispatch cmd failed: {exc}"))
+    if proc.returncode != 0:
+        detail = (proc.stderr or "").strip()
+        raise SystemExit(
+            _err(
+                f"dispatch cmd exited {proc.returncode}"
+                + (f": {detail}" if detail else "")
+            )
+        )
+    stdout = (proc.stdout or "").strip()
+    try:
+        payload = json.loads(stdout)
+    except ValueError:
+        raise SystemExit(_err("dispatch cmd stdout is not one JSON object"))
+    if not isinstance(payload, dict):
+        raise SystemExit(_err("dispatch cmd stdout is not one JSON object"))
+    print(stdout)
+    return 0
+
+
 def cmd_delegate(args: argparse.Namespace) -> int:
     mode = (args.mode or "background").strip().lower()
     if mode != "background":
@@ -125,6 +189,10 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     role = str(row.get("role") or "").strip()
     if role not in ("", "specialist"):
         raise SystemExit(_err(f"persona {specialist!r} is not a specialist (role={role!r})"))
+    workspace_id = (args.workspace_id or "").strip()
+    dispatch_cmd = os.environ.get("AGENTS_SPECIALIST_DISPATCH_CMD", "").strip()
+    if dispatch_cmd:
+        return _dispatch_external(dispatch_cmd, specialist, brief, workspace_id)
     extra_env: dict[str, str] = {}
     shared = _is_shared(ws)
     if shared:

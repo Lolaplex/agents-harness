@@ -271,5 +271,122 @@ class TestSpecialistTool(unittest.TestCase):
         self.assertNotIn("AGENTS_USER_DIR", child)
 
 
+class TestDispatchHook(unittest.TestCase):
+    """AGENTS_SPECIALIST_DISPATCH_CMD replacement-dispatcher seam."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.host = Host(dir=Path(self._tmp.name) / "host")
+        self.ws = self.host.create("ws1", persona="default")
+        pdir = self.ws.personas / "ops"
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "persona.json").write_text(
+            json.dumps({"id": "ops", "role": "specialist"}), encoding="utf-8"
+        )
+        os.environ["AGENTS_DELEGATES_DIR"] = str(Path(self._tmp.name) / "delegates")
+        self.env = {
+            "AGENTS_HOST_DIR": str(self.host.dir),
+            "AGENTS_WORKSPACE": "ws1",
+            "AGENTS_PERSONA": "default",
+        }
+
+    def tearDown(self) -> None:
+        os.environ.pop("AGENTS_DELEGATES_DIR", None)
+
+    def test_dispatch_env_invokes_dispatcher_and_proxies_json(self):
+        payload = {"ok": True, "delegate": "dlg_ext", "state": "running"}
+        import subprocess as sp
+
+        completed = sp.CompletedProcess(args=[], returncode=0, stdout=json.dumps(payload), stderr="")
+        captured = {}
+
+        def fake_run(argv, **kwargs):
+            captured["argv"] = argv
+            captured["kwargs"] = kwargs
+            return completed
+
+        env = dict(self.env, AGENTS_SPECIALIST_DISPATCH_CMD="dispatcher binary --flag")
+        with patch("runner.specialist_tool.subprocess.run", side_effect=fake_run):
+            with patch("runner.specialist_tool.delegate.spawn") as mock_spawn:
+                rc, out, err = _run(
+                    ["delegate", "ops", "brief with spaces", "--workspace-id", "ws1"], env
+                )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out), payload)
+        argv = captured["argv"]
+        # brief with spaces stays exactly one argv element
+        self.assertEqual(argv[:3], ["dispatcher", "binary", "--flag"])
+        self.assertEqual(argv[3:], ["ops", "brief with spaces", "--workspace-id", "ws1"])
+        self.assertFalse(captured["kwargs"].get("shell", False))
+        mock_spawn.assert_not_called()
+
+    def test_dispatch_workspace_id_omitted_when_unset(self):
+        import subprocess as sp
+
+        completed = sp.CompletedProcess(args=[], returncode=0, stdout='{"ok": true}', stderr="")
+        captured = {}
+
+        def fake_run(argv, **kwargs):
+            captured["argv"] = argv
+            return completed
+
+        env = dict(self.env, AGENTS_SPECIALIST_DISPATCH_CMD="dispatcher")
+        with patch("runner.specialist_tool.subprocess.run", side_effect=fake_run):
+            rc, out, err = _run(["delegate", "ops", "brief"], env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(captured["argv"], ["dispatcher", "ops", "brief"])
+
+    def test_dispatch_nonzero_exit_fails_loud_and_never_spawns(self):
+        import subprocess as sp
+
+        completed = sp.CompletedProcess(args=[], returncode=3, stdout="", stderr="boom")
+        env = dict(self.env, AGENTS_SPECIALIST_DISPATCH_CMD="dispatcher")
+        with patch("runner.specialist_tool.subprocess.run", return_value=completed):
+            with patch("runner.specialist_tool.delegate.spawn") as mock_spawn:
+                rc, out, err = _run(["delegate", "ops", "brief"], env)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("exited 3", err)
+        self.assertIn("boom", err)
+        self.assertEqual(out.strip(), "")
+        mock_spawn.assert_not_called()
+
+    def test_dispatch_malformed_stdout_fails_loud(self):
+        import subprocess as sp
+
+        env = dict(self.env, AGENTS_SPECIALIST_DISPATCH_CMD="dispatcher")
+        for bad in ("not json", '[1, 2]', "", "42"):
+            completed = sp.CompletedProcess(args=[], returncode=0, stdout=bad, stderr="")
+            with patch("runner.specialist_tool.subprocess.run", return_value=completed):
+                with patch("runner.specialist_tool.delegate.spawn") as mock_spawn:
+                    rc, out, err = _run(["delegate", "ops", "brief"], env)
+            self.assertNotEqual(rc, 0, f"stdout {bad!r} must fail")
+            self.assertIn("not one JSON object", err)
+            mock_spawn.assert_not_called()
+
+    def test_dispatch_unset_env_keeps_spawn_fallback(self):
+        def fake_spawn(task, **kwargs):
+            return {"id": "dlg_fake", "session": "ses_dlg_fake", "state": "running"}
+
+        env = dict(self.env, AGENTS_SPECIALIST_DISPATCH_CMD="  ")
+        with patch("runner.specialist_tool.delegate.spawn", side_effect=fake_spawn):
+            rc, out, err = _run(["delegate", "ops", "brief"], env)
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["delegate"], "dlg_fake")
+
+    def test_manifest_extra_allow_contains_dispatch_var(self):
+        manifest = json.loads(
+            (
+                Path(__file__).resolve().parent.parent
+                / "runner"
+                / "modules"
+                / "specialist.delegate.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertIn("AGENTS_SPECIALIST_DISPATCH_CMD", manifest["extra_allow"])
+
+
 if __name__ == "__main__":
     unittest.main()
