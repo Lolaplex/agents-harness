@@ -85,21 +85,26 @@ def list_modules(
         else _module_dirs(workspace=workspace)
     )
     if modules_dir is not None:
-        return _list_modules_live(dirs, discover=False)
-    try:
-        from .catalog import cached_catalog_modules
+        rows = _list_modules_live(dirs, discover=False, workspace=workspace)
+    else:
+        try:
+            from .catalog import cached_catalog_modules
 
-        return cached_catalog_modules(
-            module_dirs=dirs,
-            loader=lambda: _list_modules_live(dirs, discover=True),
-            workspace=workspace,
-            probed_packages=_auto_package_names(),
-        )
-    except Exception:
-        return _list_modules_live(dirs, discover=True)
+            rows = cached_catalog_modules(
+                module_dirs=dirs,
+                loader=lambda: _list_modules_live(dirs, discover=True, workspace=workspace),
+                workspace=workspace,
+                probed_packages=_auto_package_names(),
+            )
+        except Exception:
+            rows = _list_modules_live(dirs, discover=True, workspace=workspace)
+    # Persona API semantics + live peer roster are a cheap post-cache overlay:
+    # the roster must never go stale inside the catalog snapshot TTL.
+    _augment_persona_rows(rows, workspace)
+    return rows
 
 
-def _list_modules_live(dirs: list[Path], *, discover: bool) -> List[Dict[str, Any]]:
+def _list_modules_live(dirs: list[Path], *, discover: bool, workspace: "Workspace | None" = None) -> List[Dict[str, Any]]:
     seen: dict[str, Dict[str, Any]] = {}
     for folder in dirs:
         if folder is None or not folder.exists():
@@ -116,6 +121,55 @@ def _list_modules_live(dirs: list[Path], *, discover: bool) -> List[Dict[str, An
         _prepare_hot_commands(seen)
         _expand_exposed(seen)
     return list(seen.values())
+
+
+def _persona_api_instructions(workspace: "Workspace | None" = None) -> str:
+    from .personas import list_personas
+
+    lines = [
+        "Persona API contract: persona.list inspects persona ids, roles, and peer policy.",
+        "persona.inbox reads tasks/messages without mutating them.",
+        "persona.send is asynchronous: it writes/enqueues a message and returns without waiting for a reply.",
+        "persona.ask is synchronous consultation: use it when the answer is needed in this turn.",
+        "persona.handoff transfers task ownership; wake=true starts the receiving persona now.",
+        "Use exact persona ids in to/persona; the sender is host-controlled AGENTS_PERSONA.",
+    ]
+    try:
+        rows = list_personas(workspace)
+    except Exception:
+        rows = []
+    peers = []
+    for row in rows:
+        pid = str(row.get("id") or "").strip()
+        if not pid:
+            continue
+        role = str(row.get("role") or row.get("name") or "").strip()
+        suffix = f" ({role[:32]})" if role else ""
+        peers.append(pid[:40] + suffix)
+    if peers and len(peers) <= 8:
+        lines.append("Workspace peer roster: " + "; ".join(peers) + ".")
+    elif peers:
+        lines.append(
+            f"Workspace peer roster has {len(peers)} personas; call persona.list for the bounded live roster."
+        )
+    else:
+        lines.append("Workspace peer roster unavailable; call persona.list before addressing a peer.")
+    return "\n".join(lines)
+
+
+def _augment_persona_rows(rows: list, workspace: "Workspace | None" = None) -> None:
+    targets = [
+        row
+        for row in rows
+        if str(row.get("name") or "").startswith("persona.")
+        and str(row.get("verb") or "").startswith("python -m runner.persona_tool")
+    ]
+    if not targets:
+        return
+    text = _persona_api_instructions(workspace)
+    for row in targets:
+        row["agent_instructions"] = text
+        row["agent_instructions_trusted"] = True
 
 
 def _prepare_hot_commands(seen: dict[str, Dict[str, Any]]) -> None:
