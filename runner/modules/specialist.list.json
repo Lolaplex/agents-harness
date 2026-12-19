@@ -1,0 +1,47 @@
+{
+  "name": "specialist.list",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.specialist_tool",
+  "command_pin": "list",
+  "rests_on": "agents_workspace personas dir; specialists = workspace personas (role specialist); exit 0 = listed",
+  "expected_exit": 0,
+  "mutates": false,
+  "timeout_sec": 15,
+  "as_tool": true,
+  "commands": {
+    "list": {
+      "usage": "list [--workspace-id WS] [--all]",
+      "side_effects": "read-only",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "description": "Target workspace id. Defaults to the current workspace."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Also list non-specialist personas"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "workspace_id": {
+        "type": "string",
+        "description": "Target workspace id. Defaults to the current workspace."
+      },
+      "all": {
+        "type": "boolean",
+        "description": "Also list non-specialist personas"
+      }
+    },
+    "required": []
+  }
+}

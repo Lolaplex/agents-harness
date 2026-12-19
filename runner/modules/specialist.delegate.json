@@ -1,0 +1,66 @@
+{
+  "name": "specialist.delegate",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.specialist_tool",
+  "command_pin": "delegate",
+  "rests_on": "runner.delegate spawns a detached runner.loop turn as the specialist persona; exit 0 = background turn started",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 60,
+  "as_tool": true,
+  "extra_allow": ["AGENTS_SESSION_BIND_CMD", "AGENTS_PARENT_SESSION"],
+  "commands": {
+    "delegate": {
+      "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "specialist": {
+            "type": "string",
+            "description": "Specialist persona id (see specialist.list)"
+          },
+          "task_brief": {
+            "type": "string",
+            "description": "The complete task brief. The specialist receives ONLY this brief plus workspace-scoped context — include everything it needs."
+          },
+          "workspace_id": {
+            "type": "string",
+            "description": "Target workspace id. Defaults to the current workspace."
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["background"],
+            "description": "Execution mode. 'background' (default) returns immediately with a dlg_<id>."
+          }
+        },
+        "required": ["specialist", "task_brief"]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "specialist": {
+        "type": "string",
+        "description": "Specialist persona id (see specialist.list)"
+      },
+      "task_brief": {
+        "type": "string",
+        "description": "The complete task brief. The specialist receives ONLY this brief plus workspace-scoped context — include everything it needs."
+      },
+      "workspace_id": {
+        "type": "string",
+        "description": "Target workspace id. Defaults to the current workspace."
+      },
+      "mode": {
+        "type": "string",
+        "enum": ["background"],
+        "description": "Execution mode. 'background' (default) returns immediately with a dlg_<id>."
+      }
+    },
+    "required": ["specialist", "task_brief"]
+  }
+}
