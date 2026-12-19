@@ -1149,6 +1149,7 @@ def build_payload(
     ambient: bool = False,
     ws_shared: bool = False,
     speaker_profile: "dict[str, str] | None" = None,
+    persona_id: str = "",
 ) -> list[dict[str, Any]]:
     """system (cached) → history → clock → new user turn.
 
@@ -1177,6 +1178,14 @@ def build_payload(
                 if isinstance(part, dict) and part.get("type") == "text":
                     part["text"] = f"{speaker_label}: {part.get('text') or ''}"
                     break
+    persona_digest = ""
+    if persona_id:
+        try:
+            from .persona_digest import build_cross_persona_digest
+
+            persona_digest = build_cross_persona_digest(workspace, persona_id)
+        except Exception:
+            persona_digest = ""
     assemble_kwargs: dict[str, Any] = {}
     if room_mode:
         assemble_kwargs["room_mode"] = True
@@ -1226,6 +1235,8 @@ def build_payload(
         notes = recall_message(user_message, workspace=workspace, project=project, room_mode=room_mode)
         if notes:
             messages.append({"role": "system", "content": notes})
+        if persona_digest:
+            messages.append({"role": "system", "content": persona_digest})
         if user_content:
             messages.append({"role": "user", "content": user_content})
         return messages
@@ -1258,6 +1269,8 @@ def build_payload(
     notes = recall_message(user_message, workspace=workspace, project=project, room_mode=room_mode)
     if notes:
         messages.append({"role": "system", "content": notes})
+    if persona_digest:
+        messages.append({"role": "system", "content": persona_digest})
     if user_content:
         messages.append({"role": "user", "content": user_content})
     return messages
@@ -1871,6 +1884,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         speaker_label=speaker_label,
         ws_shared=ws_shared,
         speaker_profile=speaker_profile,
+        persona_id=persona_id,
         allow_reactions=bool(args.conversation or args.chat_target),
         ambient=bool(getattr(args, "ambient", False)),
     )
