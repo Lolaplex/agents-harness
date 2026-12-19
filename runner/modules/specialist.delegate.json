@@ -5,12 +5,12 @@
   "cadence": "on_request",
   "verb": "python -m runner.specialist_tool",
   "command_pin": "delegate",
-  "rests_on": "runner.delegate spawns a detached runner.loop turn as the specialist persona; exit 0 = background turn started",
+  "rests_on": "runner.delegate spawns a detached runner.loop turn as the specialist persona, or an optional replacement dispatcher command (AGENTS_SPECIALIST_DISPATCH_CMD) owns dispatch when set; exit 0 = background turn started",
   "expected_exit": 0,
   "mutates": true,
   "timeout_sec": 60,
   "as_tool": true,
-  "extra_allow": ["AGENTS_SESSION_BIND_CMD", "AGENTS_PARENT_SESSION"],
+  "extra_allow": ["AGENTS_SESSION_BIND_CMD", "AGENTS_PARENT_SESSION", "AGENTS_SPECIALIST_DISPATCH_CMD"],
   "commands": {
     "delegate": {
       "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background]",
