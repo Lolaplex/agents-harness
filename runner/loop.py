@@ -543,6 +543,9 @@ def _record_route_decision(session: str, metadata: dict[str, Any]) -> None:
         pass
 
 
+_TURN_TOKEN_SPEND: list[int] = [0]
+
+
 def _record_llm_usage(
     session: str,
     usage: dict[str, Any] | None,
@@ -556,6 +559,7 @@ def _record_llm_usage(
     eff_model = str(usage.get("model") or model or "")
     tokens_in = int(usage.get("tokens_in") or 0)
     tokens_out = int(usage.get("tokens_out") or 0)
+    _TURN_TOKEN_SPEND[0] += tokens_in + tokens_out
     est_cost = usage.get("est_cost_usd")
     emit_sideband(
         "usage",
@@ -1836,6 +1840,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
         user_text = ""
 
     turn_started_at = time.perf_counter()
+    turn_started_epoch = time.time()
+    _TURN_TOKEN_SPEND[0] = 0
     attachments = [str(item) for item in (args.attach or []) if str(item).strip()]
     session_events: list[Any] | None = None
     pure_conversational = not attachments and is_pure_conversational(user_text)
@@ -2427,6 +2433,21 @@ def _main_impl(argv: list[str] | None = None) -> int:
     }
     emit_sideband("route.decided", **route_metadata)
     _record_route_decision(session, route_metadata)
+    try:
+        from .mission_budget import record_turn_spend
+
+        spend_result = record_turn_spend(
+            tokens=_TURN_TOKEN_SPEND[0], started_at=turn_started_epoch, workspace=ws
+        )
+        if spend_result.get("exceeded") not in ("", None):
+            emit_sideband(
+                "mission.budget",
+                mission=os.environ.get("AGENTS_MISSION_ID", ""),
+                exceeded=str(spend_result.get("exceeded") or ""),
+                item=str((spend_result.get("item") or {}).get("id") or ""),
+            )
+    except Exception:
+        pass
     if turn_artifacts:
         emit_sideband("artifacts", artifacts=turn_artifacts)
     emit(final_text)
