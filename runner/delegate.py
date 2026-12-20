@@ -466,6 +466,14 @@ def spawn(
         raise DelegateError(
             f"delegate depth limit reached (AGENTS_DELEGATE_DEPTH={depth})", code=2
         )
+    try:
+        from .mission_budget import check_spawn_allowed, mission_id as _mission_env
+
+        allowed, refusal = check_spawn_allowed()
+        if not allowed:
+            raise DelegateError(refusal, code=2)
+    except ImportError:
+        _mission_env = lambda: ""  # noqa: E731
     if workdir:
         workdir = _checked_workdir(workdir)
     dlg_id = "dlg_" + uuid.uuid4().hex[:12]
@@ -493,6 +501,7 @@ def spawn(
         "persona": persona,
         "workdir": workdir,
         "workspace_id": (workspace_id or "").strip(),
+        "mission_id": os.environ.get("AGENTS_MISSION_ID", "").strip(),
         "created": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(ddir / "meta.json", meta)
