@@ -145,6 +145,97 @@ def call_job(name: str, session: str = "") -> str:
     return json.dumps(res, default=str)
 
 
+def _cordis_job(mod_name: str, arguments: dict, session: str = "") -> str:
+    """Run one catalog module through the exact loop call_job path.
+
+    Approval policy, session-bind gate, argv mapping, execution, and receipt
+    shaping all live in ``runner.cordis_tools.run_cordis_tool`` — foreign ACP
+    agents and harness-native turns execute the same implementation."""
+    from .cordis_tools import run_cordis_tool
+
+    envelope = {"name": mod_name, "arguments": arguments}
+    call = {"function": {"arguments": json.dumps(envelope, ensure_ascii=False)}}
+    outcome = run_cordis_tool("call_job", call, session=session)
+    return str(outcome.text)
+
+
+@mcp.tool()
+def persona_list(session: str = "") -> str:
+    """List workspace personas: ids, roles, and peer policy. Exact persona ids
+    are required by persona_send/persona_ask/persona_handoff."""
+    return _cordis_job("persona.list", {}, session=session)
+
+
+@mcp.tool()
+def persona_inbox(persona: str = "", status: str = "", session: str = "") -> str:
+    """Read one persona's inbox tasks/messages without mutating them.
+    ``persona`` defaults to the server's AGENTS_PERSONA; ``status`` filters
+    open|running|done|failed."""
+    args: dict = {}
+    if persona.strip():
+        args["persona"] = persona.strip()
+    if status.strip():
+        args["status"] = status.strip()
+    return _cordis_job("persona.inbox", args, session=session)
+
+
+@mcp.tool()
+def persona_send(
+    to: str,
+    body: str,
+    conversation: str = "",
+    parent: str = "",
+    kind: str = "",
+    session: str = "",
+) -> str:
+    """Asynchronous persona message: writes/enqueues and returns without
+    waiting for a reply. The sender is host-controlled AGENTS_PERSONA.
+    ``kind`` is request|handoff|note (default request)."""
+    args: dict = {"to": to, "body": body}
+    if conversation.strip():
+        args["conversation"] = conversation.strip()
+    if parent.strip():
+        args["parent"] = parent.strip()
+    if kind.strip():
+        args["kind"] = kind.strip()
+    return _cordis_job("persona.send", args, session=session)
+
+
+@mcp.tool()
+def persona_ask(to: str, prompt: str, timeout: float = 0, session: str = "") -> str:
+    """Synchronous persona consultation: use when the answer is needed in this
+    turn. Spawns a one-turn consult as the target persona and waits up to
+    ``timeout`` seconds (default 300)."""
+    args: dict = {"to": to, "prompt": prompt}
+    if timeout:
+        args["timeout"] = timeout
+    return _cordis_job("persona.ask", args, session=session)
+
+
+@mcp.tool()
+def persona_handoff(
+    to: str,
+    task_id: str = "",
+    title: str = "",
+    note: str = "",
+    wake: bool = False,
+    session: str = "",
+) -> str:
+    """Transfer task ownership to another persona. With ``task_id`` an existing
+    tsk_<id> moves; omit it to create a new task owned by ``to`` (then ``title``
+    names it). ``wake=true`` starts the receiving persona now."""
+    args: dict = {"to": to}
+    if task_id.strip():
+        args["task_id"] = task_id.strip()
+    if title.strip():
+        args["title"] = title.strip()
+    if note.strip():
+        args["note"] = note.strip()
+    if wake:
+        args["wake"] = True
+    return _cordis_job("persona.handoff", args, session=session)
+
+
 def main() -> None:
     mcp.run()
 
