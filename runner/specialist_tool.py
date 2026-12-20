@@ -131,16 +131,29 @@ def _parse_dispatch_cmd(template: str) -> list[str]:
     return tokens
 
 
-def _dispatch_external(template: str, specialist: str, brief: str, workspace_id: str) -> int:
+def _dispatch_external(
+    template: str,
+    specialist: str,
+    brief: str,
+    workspace_id: str,
+    *,
+    mission_id: str = "",
+    title: str = "",
+) -> int:
     """Replacement dispatcher contract: run the configured command with
-    ``argv + [specialist, brief]`` (plus ``--workspace-id`` when set) and
-    proxy its stdout JSON object as the tool result.
+    ``argv + [specialist, brief]`` (plus optional mission/job metadata and
+    ``--workspace-id`` when set) and proxy its stdout JSON object as the
+    tool result.
 
     Fails loud — nonzero exit, timeout, or stdout that is not exactly one
     JSON object is an error. There is no fallback and no dual-dispatch:
     when the seam is configured it owns the dispatch.
     """
     argv = _parse_dispatch_cmd(template) + [specialist, brief]
+    if mission_id:
+        argv += ["--mission-id", mission_id]
+    if title:
+        argv += ["--title", title]
     if workspace_id:
         argv += ["--workspace-id", workspace_id]
     try:
@@ -190,10 +203,28 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     if role not in ("", "specialist"):
         raise SystemExit(_err(f"persona {specialist!r} is not a specialist (role={role!r})"))
     workspace_id = (args.workspace_id or "").strip()
+    mission_id = str(getattr(args, "mission_id", "") or "").strip()
+    title = str(getattr(args, "title", "") or "").strip()
+    if mission_id:
+        try:
+            from .mission_tool import require_mission
+
+            require_mission(mission_id, workspace_id=workspace_id)
+        except Exception as exc:
+            raise SystemExit(_err(str(exc)))
     dispatch_cmd = os.environ.get("AGENTS_SPECIALIST_DISPATCH_CMD", "").strip()
     if dispatch_cmd:
-        return _dispatch_external(dispatch_cmd, specialist, brief, workspace_id)
-    extra_env: dict[str, str] = {}
+        return _dispatch_external(
+            dispatch_cmd,
+            specialist,
+            brief,
+            workspace_id,
+            mission_id=mission_id,
+            title=title,
+        )
+    extra_env: dict[str, str] = {"AGENTS_ORCHESTRATOR_MODE": "0"}
+    if mission_id:
+        extra_env["AGENTS_MISSION_ID"] = mission_id
     shared = _is_shared(ws)
     if shared:
         # Reuse the shared-room privacy gate in the child turn: no host-local
@@ -207,9 +238,23 @@ def cmd_delegate(args: argparse.Namespace) -> int:
             persona=str(row.get("id") or specialist),
             workspace_id=(args.workspace_id or "").strip(),
             extra_env=extra_env,
+            mission_id=mission_id,
+            title=title,
         )
     except delegate.DelegateError as exc:
         raise SystemExit(_err(str(exc)))
+    if mission_id:
+        try:
+            from .mission_tool import assign_specialist_to_mission
+
+            assign_specialist_to_mission(
+                mission_id,
+                str(row.get("id") or specialist),
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            delegate.cancel(spawned["id"])
+            raise SystemExit(_err(str(exc)))
     return _out(
         {
             "ok": True,
@@ -217,9 +262,12 @@ def cmd_delegate(args: argparse.Namespace) -> int:
             "specialist": str(row.get("id") or specialist),
             "workspace": str(ws.id or ""),
             "delegate": spawned["id"],
+            "job": spawned["id"],
             "session": spawned.get("session") or "",
             "state": spawned.get("state") or "running",
             "shared_workspace": shared,
+            "mission_id": mission_id,
+            "title": title,
         }
     )
 
@@ -265,6 +313,60 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_configure(args: argparse.Namespace) -> int:
+    slug = str(args.slug or "").strip().lower()
+    if not _SLUG_RE.match(slug):
+        raise SystemExit(_err(f"invalid specialist slug: {slug!r}"))
+    try:
+        ws = _ws(args.workspace_id)
+    except delegate.DelegateError as exc:
+        raise SystemExit(_err(str(exc)))
+    existing = load_persona(slug, ws)
+    if existing is None:
+        raise SystemExit(_err(f"unknown specialist: {slug!r}"))
+    if str(existing.get("source") or "") == "package":
+        raise SystemExit(_err(f"cannot configure package persona {slug!r} in place"))
+    role = str(existing.get("role") or "").strip()
+    if role not in ("", "specialist"):
+        raise SystemExit(_err(f"persona {slug!r} is not a specialist (role={role!r})"))
+    path = ws.personas / slug / "persona.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("persona manifest is not an object")
+    except (OSError, ValueError) as exc:
+        raise SystemExit(_err(f"cannot read specialist manifest: {exc}"))
+    changed: list[str] = []
+    role_prompt = args.role_prompt
+    if role_prompt is not None:
+        role_prompt = str(role_prompt).strip()
+        if not role_prompt:
+            raise SystemExit(_err("configure requires a non-empty role_prompt when provided"))
+        data["system_append"] = role_prompt
+        changed.append("role_prompt")
+    name = str(getattr(args, "name", "") or "").strip()
+    if name:
+        data["name"] = name
+        changed.append("name")
+    if getattr(args, "accepts_messages", False):
+        data["accepts_messages"] = True
+        changed.append("accepts_messages")
+    if not changed:
+        raise SystemExit(_err("configure needs role_prompt, name, or accepts_messages"))
+    try:
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(_err(f"cannot write specialist manifest: {exc}"))
+    return _out(
+        {
+            "ok": True,
+            "specialist": slug,
+            "workspace": str(ws.id or ""),
+            "configured": changed,
+        }
+    )
+
+
 _HELP_JSON = {
     "name": "specialist",
     "description": "Specialist discovery, background delegation and spawning.",
@@ -281,7 +383,7 @@ _HELP_JSON = {
             },
         },
         "delegate": {
-            "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background]",
+            "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background] [--mission-id ID] [--title TITLE]",
             "side_effects": "mutating",
             "parameters": {
                 "type": "object",
@@ -290,6 +392,8 @@ _HELP_JSON = {
                     "task_brief": {"type": "string"},
                     "workspace_id": {"type": "string"},
                     "mode": {"type": "string", "enum": ["background"]},
+                    "mission_id": {"type": "string"},
+                    "title": {"type": "string"},
                 },
                 "required": ["specialist", "task_brief"],
             },
@@ -305,6 +409,21 @@ _HELP_JSON = {
                     "workspace_id": {"type": "string"},
                 },
                 "required": ["slug", "role_prompt"],
+            },
+        },
+        "configure": {
+            "usage": "configure SLUG [--role-prompt TEXT] [--name NAME] [--accepts-messages] [--workspace-id WS]",
+            "side_effects": "mutating",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "slug": {"type": "string"},
+                    "role_prompt": {"type": "string"},
+                    "name": {"type": "string"},
+                    "accepts_messages": {"type": "boolean"},
+                    "workspace_id": {"type": "string"},
+                },
+                "required": ["slug"],
             },
         },
     },
@@ -326,6 +445,8 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("task_brief")
     dl.add_argument("--workspace-id", dest="workspace_id", default="")
     dl.add_argument("--mode", default="background")
+    dl.add_argument("--mission-id", dest="mission_id", default="")
+    dl.add_argument("--title", default="")
     dl.set_defaults(fn=cmd_delegate)
 
     sp = sub.add_parser("spawn")
@@ -333,6 +454,14 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("role_prompt")
     sp.add_argument("--workspace-id", dest="workspace_id", default="")
     sp.set_defaults(fn=cmd_spawn)
+
+    cf = sub.add_parser("configure")
+    cf.add_argument("slug")
+    cf.add_argument("--role-prompt", dest="role_prompt", default=None)
+    cf.add_argument("--name", default="")
+    cf.add_argument("--accepts-messages", action="store_true")
+    cf.add_argument("--workspace-id", dest="workspace_id", default="")
+    cf.set_defaults(fn=cmd_configure)
 
     args = parser.parse_args(argv)
     if args.help_json:

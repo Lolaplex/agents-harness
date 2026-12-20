@@ -1,0 +1,103 @@
+{
+  "name": "job.dispatch",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.job_tool",
+  "command_pin": "dispatch",
+  "rests_on": "runner.delegate background job engine; exit 0 = job dispatched",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 60,
+  "as_tool": true,
+  "commands": {
+    "dispatch": {
+      "usage": "dispatch TASK [--specialist ID] [--mission-id ID] [--title TITLE] [--workspace-id WS] [--provider NAME] [--model ID] [--workdir DIR]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "Complete task brief for the background job"
+          },
+          "specialist": {
+            "type": "string",
+            "description": "Optional specialist persona id"
+          },
+          "mission_id": {
+            "type": "string",
+            "description": "Optional mission id this job belongs to"
+          },
+          "title": {
+            "type": "string",
+            "description": "Short human-visible job title"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider name for the job turn"
+          },
+          "model": {
+            "type": "string",
+            "description": "Model id override for the job turn"
+          },
+          "workdir": {
+            "type": "string",
+            "description": "Session working directory inside the workspace boundary"
+          },
+          "workspace_id": {
+            "type": "string",
+            "description": "Target workspace id. Defaults to the current workspace."
+          }
+        },
+        "required": [
+          "task"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "task": {
+        "type": "string",
+        "description": "Complete task brief for the background job"
+      },
+      "specialist": {
+        "type": "string",
+        "description": "Optional specialist persona id"
+      },
+      "mission_id": {
+        "type": "string",
+        "description": "Optional mission id this job belongs to"
+      },
+      "title": {
+        "type": "string",
+        "description": "Short human-visible job title"
+      },
+      "provider": {
+        "type": "string",
+        "description": "Provider name for the job turn"
+      },
+      "model": {
+        "type": "string",
+        "description": "Model id override for the job turn"
+      },
+      "workdir": {
+        "type": "string",
+        "description": "Session working directory inside the workspace boundary"
+      },
+      "workspace_id": {
+        "type": "string",
+        "description": "Target workspace id. Defaults to the current workspace."
+      }
+    },
+    "required": [
+      "task"
+    ]
+  },
+  "extra_allow": [
+    "AGENTS_SESSION_BIND_CMD",
+    "AGENTS_PARENT_SESSION"
+  ]
+}

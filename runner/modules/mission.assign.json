@@ -1,0 +1,61 @@
+{
+  "name": "mission.assign",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.mission_tool",
+  "command_pin": "assign",
+  "rests_on": "agents-store mission lane; exit 0 = specialist assigned",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 20,
+  "as_tool": true,
+  "commands": {
+    "assign": {
+      "usage": "assign MISSION_ID SPECIALIST [--workspace-id WS]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mission_id": {
+            "type": "string",
+            "description": "Mission id"
+          },
+          "specialist": {
+            "type": "string",
+            "description": "Specialist persona id to add as participant"
+          },
+          "workspace_id": {
+            "type": "string",
+            "description": "Target workspace id. Defaults to the current workspace."
+          }
+        },
+        "required": [
+          "mission_id",
+          "specialist"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "mission_id": {
+        "type": "string",
+        "description": "Mission id"
+      },
+      "specialist": {
+        "type": "string",
+        "description": "Specialist persona id to add as participant"
+      },
+      "workspace_id": {
+        "type": "string",
+        "description": "Target workspace id. Defaults to the current workspace."
+      }
+    },
+    "required": [
+      "mission_id",
+      "specialist"
+    ]
+  }
+}

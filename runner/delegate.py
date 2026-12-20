@@ -133,6 +133,9 @@ def _state(ddir: Path) -> dict[str, Any]:
     return {
         "id": ddir.name,
         "task": meta.get("task") or "",
+        "title": meta.get("title") or "",
+        "mission_id": meta.get("mission_id") or "",
+        "specialist": meta.get("persona") or "",
         "session": meta.get("session") or "",
         "pid": pid,
         "created": meta.get("created") or "",
@@ -404,6 +407,11 @@ def _spawn_env(
             key = str(key).strip()
             if key:
                 env[key] = str(value)
+    # A delegate is an execution worker even when its parent was the
+    # interactive orchestrator. The boundary is explicitly reset here rather
+    # than inherited, and each job gets its own steering JSONL control file.
+    env["AGENTS_ORCHESTRATOR_MODE"] = "0"
+    env["AGENTS_STEER_FILE"] = str(_root() / dlg_id / "steer.jsonl")
     if ws is not None and callable(getattr(ws, "is_shared", None)):
         try:
             shared = ws.is_shared()
@@ -455,6 +463,8 @@ def spawn(
     workdir: str = "",
     workspace_id: str = "",
     extra_env: dict[str, str] | None = None,
+    mission_id: str = "",
+    title: str = "",
 ) -> dict[str, Any]:
     task = task.strip()
     if not task:
@@ -466,10 +476,12 @@ def spawn(
         raise DelegateError(
             f"delegate depth limit reached (AGENTS_DELEGATE_DEPTH={depth})", code=2
         )
+    mission_id = str(mission_id or "").strip()
+    title = str(title or "").strip()
     try:
         from .mission_budget import check_spawn_allowed, mission_id as _mission_env
 
-        allowed, refusal = check_spawn_allowed()
+        allowed, refusal = check_spawn_allowed(mission=mission_id)
         if not allowed:
             raise DelegateError(refusal, code=2)
     except ImportError:
@@ -489,6 +501,8 @@ def spawn(
         workspace_id=workspace_id,
         extra_env=extra_env,
     )
+    if mission_id:
+        env["AGENTS_MISSION_ID"] = mission_id
     ddir = _root() / dlg_id
     ddir.mkdir(parents=True, exist_ok=True)
     meta = {
@@ -501,7 +515,8 @@ def spawn(
         "persona": persona,
         "workdir": workdir,
         "workspace_id": (workspace_id or "").strip(),
-        "mission_id": os.environ.get("AGENTS_MISSION_ID", "").strip(),
+        "mission_id": mission_id or os.environ.get("AGENTS_MISSION_ID", "").strip(),
+        "title": title,
         "created": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(ddir / "meta.json", meta)
@@ -674,6 +689,31 @@ def cancel(dlg_id: str) -> dict[str, Any]:
         )
     _recompute_ledger()
     return {"id": dlg_id, "state": "exited", "exit_code": -9}
+
+
+def steer(dlg_id: str, text: str, *, actor: str = "orchestrator") -> dict[str, Any]:
+    """Append one steering row to a running job's dedicated JSONL control file."""
+    text = str(text or "").strip()
+    if not text:
+        raise DelegateError("steer requires non-empty text", code=2)
+    ddir = _load(dlg_id)
+    state = _state(ddir)
+    if state["state"] != "running":
+        raise DelegateError(f"job {dlg_id} is not running", code=2)
+    path = ddir / "steer.jsonl"
+    row = {
+        "kind": "steering",
+        "text": text,
+        "actor": {"kind": "orchestrator", "display_name": str(actor or "orchestrator")},
+    }
+    try:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        raise DelegateError(f"cannot write steering row: {exc}") from exc
+    out = dict(state)
+    out.update({"steered": True, "steer_file": str(path)})
+    return out
 
 
 def _emit(payload: dict[str, Any], as_json: bool) -> int:

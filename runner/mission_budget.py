@@ -91,10 +91,10 @@ def _count_active_children(mission: str) -> int:
     return count
 
 
-def check_spawn_allowed(workspace: Any = None) -> tuple[bool, str]:
+def check_spawn_allowed(workspace: Any = None, *, mission: str = "") -> tuple[bool, str]:
     """``(True, "")`` when the spawn may proceed. Otherwise ``(False, reason)``
     after pause+escalation — the caller surfaces the reason verbatim."""
-    mission = mission_id()
+    mission = str(mission or "").strip() or mission_id()
     if not mission:
         return True, ""
     conn = _ws_store(workspace)

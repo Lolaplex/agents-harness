@@ -1,0 +1,75 @@
+{
+  "name": "specialist.configure",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.specialist_tool",
+  "command_pin": "configure",
+  "rests_on": "updates <ws>/personas/<slug>/persona.json for a workspace specialist; exit 0 = configured",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 15,
+  "as_tool": true,
+  "commands": {
+    "configure": {
+      "usage": "configure SLUG [--role-prompt TEXT] [--name NAME] [--accepts-messages] [--workspace-id WS]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "description": "Specialist id to configure"
+          },
+          "role_prompt": {
+            "type": "string",
+            "description": "Replacement role prompt (system_append)"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name"
+          },
+          "accepts_messages": {
+            "type": "boolean",
+            "description": "Set accepts_messages true"
+          },
+          "workspace_id": {
+            "type": "string",
+            "description": "Target workspace id. Defaults to the current workspace."
+          }
+        },
+        "required": [
+          "slug"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "slug": {
+        "type": "string",
+        "description": "Specialist id to configure"
+      },
+      "role_prompt": {
+        "type": "string",
+        "description": "Replacement role prompt (system_append)"
+      },
+      "name": {
+        "type": "string",
+        "description": "Display name"
+      },
+      "accepts_messages": {
+        "type": "boolean",
+        "description": "Set accepts_messages true"
+      },
+      "workspace_id": {
+        "type": "string",
+        "description": "Target workspace id. Defaults to the current workspace."
+      }
+    },
+    "required": [
+      "slug"
+    ]
+  }
+}
