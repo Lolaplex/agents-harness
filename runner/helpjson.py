@@ -203,7 +203,13 @@ def select_command(manifest: Any, arguments: Any) -> tuple[str, dict[str, Any]] 
                 for k in ("command", "command_name", "cmd", "name", "action", "subcommand")
             )
             argv = inner.get("argv")
-            if not selector and not (isinstance(argv, list) and argv):
+            index = command_index(manifest)
+            argv_selects = bool(
+                isinstance(argv, list)
+                and argv
+                and str(argv[0]).strip() in index
+            )
+            if not selector and not argv_selects:
                 arguments = {**inner, "command": pin}
         elif not inner:
             arguments = {"command": pin}

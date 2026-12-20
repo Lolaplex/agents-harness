@@ -5,15 +5,19 @@
   "cadence": "on_request",
   "verb": "python -m runner.specialist_tool",
   "command_pin": "delegate",
-  "rests_on": "runner.delegate spawns a detached runner.loop turn as the specialist persona, or an optional replacement dispatcher command (AGENTS_SPECIALIST_DISPATCH_CMD) owns dispatch when set; exit 0 = background turn started",
+  "rests_on": "runner.delegate spawns a detached runner.loop turn as the specialist persona, with optional mission/title metadata, or an optional replacement dispatcher command (AGENTS_SPECIALIST_DISPATCH_CMD) owns dispatch when set; exit 0 = background turn started",
   "expected_exit": 0,
   "mutates": true,
   "timeout_sec": 60,
   "as_tool": true,
-  "extra_allow": ["AGENTS_SESSION_BIND_CMD", "AGENTS_PARENT_SESSION", "AGENTS_SPECIALIST_DISPATCH_CMD"],
+  "extra_allow": [
+    "AGENTS_SESSION_BIND_CMD",
+    "AGENTS_PARENT_SESSION",
+    "AGENTS_SPECIALIST_DISPATCH_CMD"
+  ],
   "commands": {
     "delegate": {
-      "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background]",
+      "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background] [--mission-id ID] [--title TITLE]",
       "side_effects": "mutating",
       "parameters": {
         "type": "object",
@@ -24,7 +28,7 @@
           },
           "task_brief": {
             "type": "string",
-            "description": "The complete task brief. The specialist receives ONLY this brief plus workspace-scoped context — include everything it needs."
+            "description": "The complete task brief. The specialist receives ONLY this brief plus workspace-scoped context \u2014 include everything it needs."
           },
           "workspace_id": {
             "type": "string",
@@ -32,11 +36,24 @@
           },
           "mode": {
             "type": "string",
-            "enum": ["background"],
+            "enum": [
+              "background"
+            ],
             "description": "Execution mode. 'background' (default) returns immediately with a dlg_<id>."
+          },
+          "mission_id": {
+            "type": "string",
+            "description": "Optional mission id this specialist job belongs to"
+          },
+          "title": {
+            "type": "string",
+            "description": "Short human-visible job title"
           }
         },
-        "required": ["specialist", "task_brief"]
+        "required": [
+          "specialist",
+          "task_brief"
+        ]
       }
     }
   },
@@ -49,7 +66,7 @@
       },
       "task_brief": {
         "type": "string",
-        "description": "The complete task brief. The specialist receives ONLY this brief plus workspace-scoped context — include everything it needs."
+        "description": "The complete task brief. The specialist receives ONLY this brief plus workspace-scoped context \u2014 include everything it needs."
       },
       "workspace_id": {
         "type": "string",
@@ -57,10 +74,23 @@
       },
       "mode": {
         "type": "string",
-        "enum": ["background"],
+        "enum": [
+          "background"
+        ],
         "description": "Execution mode. 'background' (default) returns immediately with a dlg_<id>."
+      },
+      "mission_id": {
+        "type": "string",
+        "description": "Optional mission id this specialist job belongs to"
+      },
+      "title": {
+        "type": "string",
+        "description": "Short human-visible job title"
       }
     },
-    "required": ["specialist", "task_brief"]
+    "required": [
+      "specialist",
+      "task_brief"
+    ]
   }
 }

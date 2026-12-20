@@ -1,0 +1,67 @@
+{
+  "name": "mcp.terminal.edit",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m agents_terminal",
+  "command_pin": "edit",
+  "rests_on": "agents-terminal jailed exact-text edit; exit 0 = command completed",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 60,
+  "as_tool": true,
+  "commands": {
+    "edit": {
+      "usage": "edit PATH --old TEXT --new TEXT [--replace-all]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File relative to the workspace root, or an absolute path inside it"
+          },
+          "old": {
+            "type": "string",
+            "description": "Exact text to replace"
+          },
+          "new": {
+            "type": "string",
+            "description": "Replacement text"
+          },
+          "replace_all": {
+            "type": "boolean",
+            "description": "Replace every occurrence instead of requiring exactly one"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "File relative to the workspace root, or an absolute path inside it"
+      },
+      "old": {
+        "type": "string",
+        "description": "Exact text to replace"
+      },
+      "new": {
+        "type": "string",
+        "description": "Replacement text"
+      },
+      "replace_all": {
+        "type": "boolean",
+        "description": "Replace every occurrence instead of requiring exactly one"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

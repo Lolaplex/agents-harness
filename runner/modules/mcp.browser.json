@@ -19,10 +19,15 @@
       },
       "argv": {
         "type": "array",
-        "items": {"type": "string"},
+        "items": {
+          "type": "string"
+        },
         "description": "Full argv including the command (e.g. [\"open\", \"https://...\"]); wins over command when present"
       }
     },
     "required": []
-  }
+  },
+  "expose_commands": [
+    "search"
+  ]
 }

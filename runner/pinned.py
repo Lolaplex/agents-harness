@@ -186,9 +186,13 @@ def pinned_entries(
     from .toolsets import filter_modules, filter_room_modules
 
     entries: list[dict[str, Any]] = []
-    rows = filter_room_modules(
-        filter_modules(list_modules(workspace=workspace), channel=channel, workspace=workspace),
-        room_mode=room_mode,
+    from .orchestrator import filter_orchestrator_modules
+
+    rows = filter_orchestrator_modules(
+        filter_room_modules(
+            filter_modules(list_modules(workspace=workspace), channel=channel, workspace=workspace),
+            room_mode=room_mode,
+        )
     )
     for mod in rows:
         if not mod.get("pin"):

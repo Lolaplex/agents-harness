@@ -608,13 +608,16 @@ def _record_compaction(session: str, frame: dict[str, Any]) -> None:
 
 
 def _catalog_modules_for_prompt(workspace=None, channel: str = "", room_mode: bool = False) -> list[dict[str, Any]]:
+    from .orchestrator import filter_orchestrator_modules
     from .toolsets import filter_modules, filter_room_modules
 
-    return filter_room_modules(
-        filter_modules(
-            list_modules(workspace=workspace), channel=channel, workspace=workspace
-        ),
-        room_mode=room_mode,
+    return filter_orchestrator_modules(
+        filter_room_modules(
+            filter_modules(
+                list_modules(workspace=workspace), channel=channel, workspace=workspace
+            ),
+            room_mode=room_mode,
+        )
     )
 
 
@@ -632,6 +635,10 @@ def _augment_system(
     speaker_profile: "dict[str, str] | None" = None,
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
+    from .orchestrator import ORCHESTRATOR_PROMPT_NOTE, enabled as orchestrator_enabled
+
+    if orchestrator_enabled():
+        chunks.append(ORCHESTRATOR_PROMPT_NOTE)
     chunks.append(FENCE_SYSTEM_NOTE)
     chunks.append(RETRIEVAL_NOTE)
     chunks.append(SEARCH_NOTE)

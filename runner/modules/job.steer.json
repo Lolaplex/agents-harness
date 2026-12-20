@@ -1,0 +1,61 @@
+{
+  "name": "job.steer",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.job_tool",
+  "command_pin": "steer",
+  "rests_on": "runner.delegate per-job steering JSONL; exit 0 = steering queued",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 20,
+  "as_tool": true,
+  "commands": {
+    "steer": {
+      "usage": "steer JOB_ID TEXT [--actor NAME]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "Running job id (dlg_<id>) to steer"
+          },
+          "text": {
+            "type": "string",
+            "description": "Steering message injected into the next completion round"
+          },
+          "actor": {
+            "type": "string",
+            "description": "Display name of the steering actor"
+          }
+        },
+        "required": [
+          "job_id",
+          "text"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "job_id": {
+        "type": "string",
+        "description": "Running job id (dlg_<id>) to steer"
+      },
+      "text": {
+        "type": "string",
+        "description": "Steering message injected into the next completion round"
+      },
+      "actor": {
+        "type": "string",
+        "description": "Display name of the steering actor"
+      }
+    },
+    "required": [
+      "job_id",
+      "text"
+    ]
+  }
+}

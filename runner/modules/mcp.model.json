@@ -26,6 +26,12 @@
         "description": "use: optional model id override; empty keeps the manifest/env model"
       }
     },
-    "required": ["command"]
-  }
+    "required": [
+      "command"
+    ]
+  },
+  "expose_commands": [
+    "list",
+    "current"
+  ]
 }

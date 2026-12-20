@@ -1,0 +1,29 @@
+{
+  "name": "job.list",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.job_tool",
+  "command_pin": "list",
+  "rests_on": "runner.delegate background job engine; exit 0 = jobs listed",
+  "expected_exit": 0,
+  "mutates": false,
+  "timeout_sec": 20,
+  "as_tool": true,
+  "commands": {
+    "list": {
+      "usage": "list",
+      "side_effects": "read-only",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": []
+  }
+}

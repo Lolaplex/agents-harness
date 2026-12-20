@@ -12,6 +12,12 @@ from .fence import HarnessError, HarnessMessage
 from .executor import execute_job
 from .helpjson import declared_argv, select_command, with_discovered_commands
 from .modules import find_module, find_module_for_tool, list_modules, openai_tool_name
+from .orchestrator import (
+    filter_orchestrator_modules,
+    orchestrator_module_allowed,
+    preblocked_execution_name,
+    refusal_text as orchestrator_refusal_text,
+)
 from .toolsets import (
     command_allowed,
     filter_modules,
@@ -260,9 +266,14 @@ def _validate_job_args(mod: dict[str, Any], job_args: Any) -> str:
         and bool(job_args.get("argv"))
         and "argv" not in props
     )
+    terminal_command_alias = (
+        str(mod.get("name") or "") == "mcp.terminal.run"
+        and "argv" not in job_args
+        and bool(job_args.get("command") or job_args.get("cmd"))
+    )
     missing = (
         []
-        if raw_argv_passthrough
+        if raw_argv_passthrough or terminal_command_alias
         else [k for k in required if k in props and k not in job_args]
     )
     open_world = schema.get("additionalProperties") is True
@@ -286,8 +297,31 @@ def _validate_job_args(mod: dict[str, Any], job_args: Any) -> str:
     )
 
 
+def _terminal_run_argv(raw_cmd: Any) -> list[str]:
+    """Shared tolerant shell-string/argv mapping for terminal run commands."""
+    if isinstance(raw_cmd, str):
+        cmd_str = raw_cmd.strip()
+        # If command uses shell features ($VAR, |, &&, ;, >, <, `), wrap in shell
+        has_shell_chars = any(ch in cmd_str for ch in ("$", "|", "&&", ";", ">", "<", "`"))
+        if has_shell_chars:
+            import sys
+            if sys.platform == "win32":
+                return ["run", "--", "powershell", "-NoProfile", "-Command", cmd_str]
+            return ["run", "--", "sh", "-c", cmd_str]
+        import shlex
+        cmd_list = shlex.split(cmd_str)
+    elif isinstance(raw_cmd, list):
+        cmd_list = [str(a) for a in raw_cmd]
+    else:
+        cmd_list = []
+    # Strip leading 'run' or '--' if LLM repeated them
+    while cmd_list and cmd_list[0] in ("run", "--"):
+        cmd_list.pop(0)
+    return ["run", "--"] + cmd_list if cmd_list else []
+
+
 def _arguments_to_argv(mod: dict[str, Any], arguments: Any) -> list[str]:
-    if not arguments:
+    if arguments is None or arguments == "" or arguments == []:
         return []
     if isinstance(arguments, str):
         return [arguments.strip()] if arguments.strip() else []
@@ -306,32 +340,19 @@ def _arguments_to_argv(mod: dict[str, Any], arguments: Any) -> list[str]:
         elif isinstance(inner, str):
             return [inner.strip()] if inner.strip() else []
 
+    name = str(mod.get("name") or "")
+    if name == "mcp.terminal.run" and "argv" not in arguments:
+        raw_exact = arguments.get("command") or arguments.get("cmd") or ""
+        if raw_exact:
+            return _terminal_run_argv(raw_exact)
+
     built = declared_argv(mod, arguments)
     if built is not None:
         return built
 
-    name = str(mod.get("name") or "")
     if name == "mcp.terminal":
         raw_cmd = arguments.get("argv") or arguments.get("command") or arguments.get("cmd") or []
-        if isinstance(raw_cmd, str):
-            cmd_str = raw_cmd.strip()
-            # If command uses shell features ($VAR, |, &&, ;, >, <, `), wrap in shell
-            has_shell_chars = any(ch in cmd_str for ch in ("$", "|", "&&", ";", ">", "<", "`"))
-            if has_shell_chars:
-                import sys
-                if sys.platform == "win32":
-                    return ["run", "--", "powershell", "-NoProfile", "-Command", cmd_str]
-                return ["run", "--", "sh", "-c", cmd_str]
-            import shlex
-            cmd_list = shlex.split(cmd_str)
-        elif isinstance(raw_cmd, list):
-            cmd_list = [str(a) for a in raw_cmd]
-        else:
-            cmd_list = []
-        # Strip leading 'run' or '--' if LLM repeated them
-        while cmd_list and cmd_list[0] in ("run", "--"):
-            cmd_list.pop(0)
-        return ["run", "--"] + cmd_list if cmd_list else []
+        return _terminal_run_argv(raw_cmd)
     if name == "mcp.memory.add":
         if "argv" in arguments and isinstance(arguments["argv"], list):
             arg_list = [str(a) for a in arguments["argv"]]
@@ -717,6 +738,7 @@ def run_cordis_tool(
             ),
             room_mode=room_mode,
         )
+        rows = filter_orchestrator_modules(rows)
         browser_live = any(_is_live_agents_browser_entry(row) for row in rows)
         if kind:
             rows = [m for m in rows if str(m.get("kind") or "").lower() == kind]
@@ -804,6 +826,20 @@ def run_cordis_tool(
             return inner
         if mod_name == "read_content":
             return _run_read_content(args.get("arguments") if args.get("arguments") is not None else args, session=session)
+        raw_job_args = args.get("arguments")
+        if raw_job_args is None:
+            raw_job_args = {k: v for k, v in args.items() if k != "name"}
+        # UX pre-check: exact heavy dotted names may not exist as separate
+        # modules (mcp.terminal.run, mcp.browser.open), but orchestrator mode
+        # must still produce the offload refusal rather than an unknown-module
+        # error. The canonical post-resolution check below is the security gate.
+        if preblocked_execution_name(mod_name, raw_job_args):
+            return _outcome(
+                HarnessError(orchestrator_refusal_text(mod_name)),
+                success=False,
+                tool=mod_name or "call_job",
+                arguments=raw_job_args,
+            )
         mod = find_module(mod_name)
         if mod is None:
             mod = find_module_for_tool(mod_name)
@@ -812,6 +848,13 @@ def run_cordis_tool(
                 HarnessError(f"refused: unknown module {mod_name}"),
                 success=False,
                 tool=mod_name or "call_job",
+            )
+        if not orchestrator_module_allowed(mod, raw_job_args):
+            return _outcome(
+                HarnessError(orchestrator_refusal_text(str(mod.get("name") or mod_name))),
+                success=False,
+                tool=str(mod.get("name") or mod_name or "call_job"),
+                arguments=raw_job_args,
             )
         if not room_module_allowed(str(mod.get("name") or mod_name), room_mode=room_mode):
             return _outcome(

@@ -1,0 +1,43 @@
+{
+  "name": "job.cancel",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.job_tool",
+  "command_pin": "cancel",
+  "rests_on": "runner.delegate background job engine; exit 0 = job canceled",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 20,
+  "as_tool": true,
+  "commands": {
+    "cancel": {
+      "usage": "cancel JOB_ID",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "Job id (dlg_<id>) to cancel"
+          }
+        },
+        "required": [
+          "job_id"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "job_id": {
+        "type": "string",
+        "description": "Job id (dlg_<id>) to cancel"
+      }
+    },
+    "required": [
+      "job_id"
+    ]
+  }
+}

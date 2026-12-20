@@ -1,0 +1,47 @@
+{
+  "name": "mission.list",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.mission_tool",
+  "command_pin": "list",
+  "rests_on": "agents-store mission lane; exit 0 = missions listed",
+  "expected_exit": 0,
+  "mutates": false,
+  "timeout_sec": 20,
+  "as_tool": true,
+  "commands": {
+    "list": {
+      "usage": "list [--workspace-id WS] [--include-archived]",
+      "side_effects": "read-only",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "description": "Target workspace id. Defaults to the current workspace."
+          },
+          "include_archived": {
+            "type": "boolean",
+            "description": "Include archived missions"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "workspace_id": {
+        "type": "string",
+        "description": "Target workspace id. Defaults to the current workspace."
+      },
+      "include_archived": {
+        "type": "boolean",
+        "description": "Include archived missions"
+      }
+    },
+    "required": []
+  }
+}

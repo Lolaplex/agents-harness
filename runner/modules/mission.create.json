@@ -1,0 +1,75 @@
+{
+  "name": "mission.create",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.mission_tool",
+  "command_pin": "create",
+  "rests_on": "agents-store mission lane; exit 0 = mission created",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 20,
+  "as_tool": true,
+  "commands": {
+    "create": {
+      "usage": "create TITLE [--goal TEXT] [--status STATUS] [--mission-id ID] [--workspace-id WS]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Mission title"
+          },
+          "goal": {
+            "type": "string",
+            "description": "Mission goal or outcome contract"
+          },
+          "status": {
+            "type": "string",
+            "description": "Mission status: active | waiting | blocked | done | archived"
+          },
+          "mission_id": {
+            "type": "string",
+            "description": "Optional explicit mission id; normally minted by the store"
+          },
+          "workspace_id": {
+            "type": "string",
+            "description": "Target workspace id. Defaults to the current workspace."
+          }
+        },
+        "required": [
+          "title"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "description": "Mission title"
+      },
+      "goal": {
+        "type": "string",
+        "description": "Mission goal or outcome contract"
+      },
+      "status": {
+        "type": "string",
+        "description": "Mission status: active | waiting | blocked | done | archived"
+      },
+      "mission_id": {
+        "type": "string",
+        "description": "Optional explicit mission id; normally minted by the store"
+      },
+      "workspace_id": {
+        "type": "string",
+        "description": "Target workspace id. Defaults to the current workspace."
+      }
+    },
+    "required": [
+      "title"
+    ]
+  }
+}

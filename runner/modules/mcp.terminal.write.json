@@ -1,0 +1,59 @@
+{
+  "name": "mcp.terminal.write",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m agents_terminal",
+  "command_pin": "write",
+  "rests_on": "agents-terminal jailed file write; exit 0 = command completed",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 60,
+  "as_tool": true,
+  "commands": {
+    "write": {
+      "usage": "write PATH --content TEXT [--create-only]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File relative to the workspace root, or an absolute path inside it"
+          },
+          "content": {
+            "type": "string",
+            "description": "Text to write"
+          },
+          "create_only": {
+            "type": "boolean",
+            "description": "Fail when the file already exists"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "File relative to the workspace root, or an absolute path inside it"
+      },
+      "content": {
+        "type": "string",
+        "description": "Text to write"
+      },
+      "create_only": {
+        "type": "boolean",
+        "description": "Fail when the file already exists"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  }
+}

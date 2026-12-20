@@ -1,0 +1,65 @@
+{
+  "name": "mcp.terminal.run",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m agents_terminal",
+  "command_pin": "run",
+  "rests_on": "agents-terminal jailed process execution; exit 0 = command completed",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 60,
+  "as_tool": true,
+  "commands": {
+    "run": {
+      "usage": "run -- <argv...>",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Argv executed with no shell"
+          },
+          "command": {
+            "type": "string",
+            "description": "Command string executed by run when argv is not supplied"
+          },
+          "cmd": {
+            "type": "string",
+            "description": "Alias for command"
+          }
+        },
+        "required": [
+          "argv"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "argv": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Argv executed with no shell"
+      },
+      "command": {
+        "type": "string",
+        "description": "Command string executed by run when argv is not supplied"
+      },
+      "cmd": {
+        "type": "string",
+        "description": "Alias for command"
+      }
+    },
+    "required": [
+      "argv"
+    ]
+  }
+}
