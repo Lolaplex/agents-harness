@@ -1855,6 +1855,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     turn_run = os.environ.get("AGENTS_RUN_ID", "").strip() or f"run_{uuid.uuid4().hex[:16]}"
     os.environ["AGENTS_RUN_ID"] = turn_run
     os.environ["AGENTS_SESSION_ID"] = session
+    os.environ["AGENTS_RESOLVED_USER_ID"] = str(resolved.user.id or "")
     turn_trace_metadata = {"turn_tier": turn_tier}
 
     def turn_request(
