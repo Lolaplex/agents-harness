@@ -21,10 +21,12 @@ from typing import Any, Callable
 
 from .attachments import render_user_content, vision_enabled
 from .catalog import catalog_full_enabled, compact_catalog_rows, render_capability_instructions
+from .compaction import build_compaction_frame, compact_mid_turn, resolve_context_window
 from .cordis_tools import is_cordis_tool, receipt_for, run_cordis_tool
 from .fence import FENCE_SYSTEM_NOTE, HarnessError, HarnessMessage, fence_untrusted, present_tool_result
 from .delivery import ReactionDeltaSink, bind_delivery, emit_sideband
 from .executor import execute_job, list_schedules
+from .failover import FailoverPolicy
 from .modules import (
     find_module,
     list_modules,
@@ -42,6 +44,7 @@ from .memory_rules import memory_rules_prompt_block
 from .pinned import pinned_verbs_prompt_block
 from .recall import recall_message, recall_prompt_line
 from .router import classify_turn, is_pure_conversational
+from .loop_governor import LoopGovernor
 
 
 def _assemble(
@@ -155,6 +158,31 @@ def _parse_actor_json(raw: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("--actor-json must decode to an object")
     return {str(k): (str(v) if v is not None else "") for k, v in data.items()}
+
+
+def _resolve_max_tool_rounds(args: argparse.Namespace) -> int:
+    explicit = getattr(args, "max_tool_rounds", None)
+    if explicit is not None:
+        return max(1, int(explicit))
+    raw_env = os.environ.get("AGENTS_MAX_TOOL_ROUNDS", "").strip()
+    if raw_env:
+        return max(1, int(raw_env))
+    mode = str(getattr(args, "turn_mode", "auto") or "auto").strip().lower()
+    return {"fast": 12, "agent": 40, "deep": 80}.get(mode, 40)
+
+
+def _explicit_max_tool_rounds(args: argparse.Namespace) -> int | None:
+    explicit = getattr(args, "max_tool_rounds", None)
+    if explicit is not None:
+        return max(1, int(explicit))
+    raw_env = os.environ.get("AGENTS_MAX_TOOL_ROUNDS", "").strip()
+    if raw_env:
+        return max(1, int(raw_env))
+    return None
+
+
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _room_mode(args: argparse.Namespace) -> bool:
@@ -494,6 +522,30 @@ def _record_tool(
         pass
 
 
+def _record_route_decision(session: str, metadata: dict[str, Any]) -> None:
+    if not session:
+        return
+    try:
+        from agents_traces.models import TraceEvent
+        from agents_traces.store import TraceStore
+
+        TraceStore().append(
+            TraceEvent(
+                session=session,
+                type="route.decided",
+                status="ok",
+                metadata=dict(metadata),
+                producer="runner.loop",
+                sync_scope=os.environ.get("AGENTS_TRACE_SYNC_SCOPE", "none"),
+            )
+        )
+    except Exception:
+        pass
+
+
+_TURN_TOKEN_SPEND: list[int] = [0]
+
+
 def _record_llm_usage(
     session: str,
     usage: dict[str, Any] | None,
@@ -507,6 +559,7 @@ def _record_llm_usage(
     eff_model = str(usage.get("model") or model or "")
     tokens_in = int(usage.get("tokens_in") or 0)
     tokens_out = int(usage.get("tokens_out") or 0)
+    _TURN_TOKEN_SPEND[0] += tokens_in + tokens_out
     est_cost = usage.get("est_cost_usd")
     emit_sideband(
         "usage",
@@ -532,6 +585,24 @@ def _record_llm_usage(
             metadata=dict(metadata) if metadata else None,
         )
         TraceStore().append(event)
+    except Exception:
+        pass
+
+
+def _record_compaction(session: str, frame: dict[str, Any]) -> None:
+    if not session:
+        return
+    try:
+        from agents_traces.models import TraceEvent
+        from agents_traces.store import TraceStore
+
+        TraceStore().append(
+            TraceEvent(
+                session=session,
+                type="compaction",
+                metadata=dict(frame),
+            )
+        )
     except Exception:
         pass
 
@@ -666,6 +737,14 @@ def _replay_snippet(text: str, limit: int = 500) -> str:
     return head + "\n" + ref
 
 
+class ToolRoundMessages(list[dict[str, Any]]):
+    """Tool messages plus loop-local outcome metadata for the governor."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.round_status: list[dict[str, bool]] = []
+
+
 def _run_tool_calls(
     calls: list[Any],
     *,
@@ -682,13 +761,15 @@ def _run_tool_calls(
     room_mode: bool = False,
     artifacts: list[dict[str, Any]] | None = None,
     run: str = "",
+    tool_sequence: list[str] | None = None,
+    first_action_at: list[float | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Route tool_calls through the Cordis tools (closed carrier) with loop
     protection, trace recording, and concurrent execution for independent
     read-only batches."""
     from concurrent.futures import ThreadPoolExecutor
 
-    messages: list[dict[str, Any]] = []
+    messages = ToolRoundMessages()
     batch: list[dict[str, Any]] = []
 
     parsed: list[dict[str, Any]] = []
@@ -716,6 +797,11 @@ def _run_tool_calls(
             "mutator": mutator,
             "source": _tool_source(name, raw_args) if cordis else name,
         })
+    if parsed:
+        if tool_sequence is not None:
+            tool_sequence.extend(str(item["name"] or "tool") for item in parsed)
+        if first_action_at is not None and first_action_at[0] is None:
+            first_action_at[0] = time.perf_counter()
 
     def _emit_start(item: dict[str, Any]) -> None:
         raw_args = item["raw_args"]
@@ -758,6 +844,7 @@ def _run_tool_calls(
         outcome_ok: bool,
         artifact_refs: list[dict[str, Any]],
         duration_ms: float,
+        cache_hit: bool = False,
     ) -> None:
         name = item["name"]
         call_id = item["call_id"]
@@ -797,6 +884,7 @@ def _run_tool_calls(
                 "content": presented,
             }
         )
+        messages.round_status.append({"ok": ok, "cache_hit": cache_hit})
 
     def _consume_outcome(item: dict[str, Any], outcome: Any, duration_ms: float) -> None:
         content = outcome.text
@@ -891,6 +979,7 @@ def _run_tool_calls(
                     outcome_ok=True,
                     artifact_refs=[],
                     duration_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                    cache_hit=True,
                 )
             else:
                 outcome, duration_ms = _exec_item(item)
@@ -1092,6 +1181,7 @@ def build_payload(
     ambient: bool = False,
     ws_shared: bool = False,
     speaker_profile: "dict[str, str] | None" = None,
+    persona_id: str = "",
 ) -> list[dict[str, Any]]:
     """system (cached) → history → clock → new user turn.
 
@@ -1120,6 +1210,14 @@ def build_payload(
                 if isinstance(part, dict) and part.get("type") == "text":
                     part["text"] = f"{speaker_label}: {part.get('text') or ''}"
                     break
+    persona_digest = ""
+    if persona_id:
+        try:
+            from .persona_digest import build_cross_persona_digest
+
+            persona_digest = build_cross_persona_digest(workspace, persona_id)
+        except Exception:
+            persona_digest = ""
     assemble_kwargs: dict[str, Any] = {}
     if room_mode:
         assemble_kwargs["room_mode"] = True
@@ -1169,6 +1267,8 @@ def build_payload(
         notes = recall_message(user_message, workspace=workspace, project=project, room_mode=room_mode)
         if notes:
             messages.append({"role": "system", "content": notes})
+        if persona_digest:
+            messages.append({"role": "system", "content": persona_digest})
         if user_content:
             messages.append({"role": "user", "content": user_content})
         return messages
@@ -1201,6 +1301,8 @@ def build_payload(
     notes = recall_message(user_message, workspace=workspace, project=project, room_mode=room_mode)
     if notes:
         messages.append({"role": "system", "content": notes})
+    if persona_digest:
+        messages.append({"role": "system", "content": persona_digest})
     if user_content:
         messages.append({"role": "user", "content": user_content})
     return messages
@@ -1425,8 +1527,23 @@ def _complete_once(
     metadata: dict[str, Any] | None = None,
 ) -> CompletionResult:
     t0 = time.perf_counter()
+    failover_configured = bool(os.environ.get("AGENTS_FALLBACK_PROVIDERS", "").strip())
+    failover_enabled = _env_truthy("AGENTS_FAILOVER") or failover_configured
+
+    def failover_event(event_type: str, **fields: Any) -> None:
+        if session:
+            fields.setdefault("session", session)
+        emit_sideband(event_type, **fields)
+
+    policy = FailoverPolicy(
+        provider,
+        provider_factory=get_provider,
+        event_sink=failover_event,
+        on_status=req.on_status,
+        enabled=failover_enabled,
+    )
     try:
-        result = provider.complete(req)
+        result = policy.complete(req)
     finally:
         if isinstance(req.on_delta, ReactionDeltaSink):
             req.on_delta.flush()
@@ -1528,8 +1645,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-tool-rounds",
         type=int,
-        default=int(os.environ.get("AGENTS_MAX_TOOL_ROUNDS", "12")),
-        help="Cap on tool-call rounds. The last round strips tools and asks for a final answer (default: 12).",
+        default=None,
+        help="Explicit hard cap on tool-call rounds (AGENTS_MAX_TOOL_ROUNDS). Without it the adaptive governor extends productive rounds up to the emergency cap.",
+    )
+    parser.add_argument(
+        "--unbounded",
+        action="store_true",
+        default=_env_truthy("AGENTS_UNBOUNDED"),
+        help="Let productive tool rounds auto-extend up to the emergency cap (default: AGENTS_UNBOUNDED).",
     )
     parser.add_argument(
         "--seal",
@@ -1716,6 +1839,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         retry_turn = True
         user_text = ""
 
+    turn_started_at = time.perf_counter()
+    turn_started_epoch = time.time()
+    _TURN_TOKEN_SPEND[0] = 0
     attachments = [str(item) for item in (args.attach or []) if str(item).strip()]
     session_events: list[Any] | None = None
     pure_conversational = not attachments and is_pure_conversational(user_text)
@@ -1793,6 +1919,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         speaker_label=speaker_label,
         ws_shared=ws_shared,
         speaker_profile=speaker_profile,
+        persona_id=persona_id,
         allow_reactions=bool(args.conversation or args.chat_target),
         ambient=bool(getattr(args, "ambient", False)),
     )
@@ -1852,6 +1979,12 @@ def _main_impl(argv: list[str] | None = None) -> int:
     completion_extra = _reasoning_extra(args.reasoning)
     if turn_tier == "fast" and args.reasoning == "auto":
         completion_extra = _reasoning_extra("off")
+    compaction_enabled = os.environ.get("AGENTS_COMPACTION", "1").strip().lower() not in {
+        "0",
+        "false",
+        "off",
+        "no",
+    }
     turn_run = os.environ.get("AGENTS_RUN_ID", "").strip() or f"run_{uuid.uuid4().hex[:16]}"
     os.environ["AGENTS_RUN_ID"] = turn_run
     os.environ["AGENTS_SESSION_ID"] = session
@@ -1873,7 +2006,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
         )
 
     req = turn_request(messages, tools or None)
-    max_rounds = max(1, getattr(args, "max_tool_rounds", 12))
+    governor = LoopGovernor(
+        mode=turn_tier,
+        explicit_max_rounds=_explicit_max_tool_rounds(args),
+        unbounded=bool(getattr(args, "unbounded", False)),
+    )
     steer_offset = 0
 
     def drain_steering() -> int:
@@ -1889,6 +2026,37 @@ def _main_impl(argv: list[str] | None = None) -> int:
         if additions:
             messages.extend(additions)
         return len(additions)
+
+    def compact_followup_messages() -> dict[str, Any] | None:
+        nonlocal messages
+        if not compaction_enabled:
+            return None
+        compacted, stats = compact_mid_turn(
+            messages,
+            context_window=resolve_context_window(model_override or ""),
+        )
+        if stats is None:
+            return None
+        messages = compacted
+        emit_sideband("compaction", **stats)
+        summary = ""
+        if stats.get("tier") == 2:
+            summary = next(
+                (
+                    str(msg.get("content") or "")
+                    for msg in compacted
+                    if str(msg.get("content") or "").startswith("[Compacted Working State]")
+                ),
+                "",
+            )
+        if not summary:
+            summary = (
+                "Mid-turn context compaction: "
+                f"{stats.get('messages_compacted', 0)} bulky tool outputs compressed "
+                f"({stats.get('before_tokens', 0)} -> {stats.get('after_tokens', 0)} estimated tokens)."
+            )
+        _record_compaction(session, build_compaction_frame(session, stats, summary))
+        return stats
 
     last_scratch = ""
     if _interrupted():
@@ -1920,6 +2088,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if (result.text or "").strip():
         last_scratch = result.text.strip()
 
+    route_tool_sequence: list[str] = []
+    route_first_action_at: list[float | None] = [None]
     turn_cache: dict[tuple[str, str], tuple[str, str]] = {}
     turn_receipts: list[dict[str, Any]] = []
     turn_clarifies: list[dict[str, Any]] = []
@@ -1938,8 +2108,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         "off",
         "no",
     }
+    governor_stop = False
 
-    for _round in range(max_rounds):
+    while True:
         if _interrupted():
             print("[!] interrupted", file=sys.stderr)
             _emit_trailer(
@@ -1960,6 +2131,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                         steering_at,
                         {"role": "assistant", "content": result.text or None},
                     )
+                    compact_followup_messages()
                     try:
                         result = _complete_once(
                             provider,
@@ -1990,6 +2162,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     messages.append({"role": "assistant", "content": result.text or None})
                     messages.append({"role": "user", "content": _repair_notice(unrepaired)})
                     drain_steering()
+                    compact_followup_messages()
                     try:
                         result = _complete_once(
                             provider,
@@ -2003,6 +2176,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                         last_scratch = result.text.strip()
                     continue
             break
+        prev_receipts = len(turn_receipts)
         tool_msgs = _run_tool_calls(
             result.tool_calls,
             session=session,
@@ -2018,7 +2192,16 @@ def _main_impl(argv: list[str] | None = None) -> int:
             room_mode=room_mode,
             artifacts=turn_artifacts,
             run=turn_run,
+            tool_sequence=route_tool_sequence,
+            first_action_at=route_first_action_at,
         )
+        decision = governor.record_round(
+            result.tool_calls,
+            tool_msgs,
+            new_receipts=len(turn_receipts) - prev_receipts,
+        )
+        if decision.checkpoint:
+            emit_sideband("checkpoint", **decision.checkpoint)
         messages.append(
             {
                 "role": "assistant",
@@ -2041,15 +2224,28 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 0
         if turn_clarifies:
             break
-        is_last = _round >= max_rounds - 1
-        round_tools = None if is_last else tools
-        if is_last:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "[System Notice: Tool execution round limit reached. Please synthesize your final response now: summarize what was completed, note any tool issues, and answer the user.]",
-                }
+        governor_stop = decision.action in ("stop_stall", "stop_cap")
+        round_tools = None if governor_stop else tools
+        if decision.action == "nudge":
+            notice = decision.nudge_message or "Change strategy or wrap up."
+            if decision.budget_hint:
+                notice += "\n" + decision.budget_hint
+            messages.append({"role": "user", "content": f"[System Notice: {notice}]"})
+        elif governor_stop:
+            if decision.action == "stop_stall":
+                reason = decision.stop_reason or "tool rounds stopped making progress"
+            else:
+                reason = decision.stop_reason or "tool round cap reached"
+            prefix = "Tool execution stalled" if decision.action == "stop_stall" else "Tool execution round limit reached"
+            notice = (
+                f"[System Notice: {prefix}: {reason}. Tools are now disabled. "
+                "Please synthesize your final response now: summarize what was completed, "
+                "note any tool issues, and answer the user.]"
             )
+            if decision.budget_hint:
+                notice += "\n" + decision.budget_hint
+            messages.append({"role": "user", "content": notice})
+        compact_followup_messages()
         try:
             result = _complete_once(
                 provider,
@@ -2073,8 +2269,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
         if (result.text or "").strip():
             last_scratch = result.text.strip()
+        if governor_stop:
+            break
 
-    if result.tool_calls and not (result.text or "").strip():
+    if result.tool_calls and not (result.text or "").strip() and not governor_stop:
         tool_msgs = _run_tool_calls(
             result.tool_calls,
             session=session,
@@ -2088,6 +2286,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             room_mode=room_mode,
             artifacts=turn_artifacts,
             run=turn_run,
+            tool_sequence=route_tool_sequence,
+            first_action_at=route_first_action_at,
         )
         messages.append(
             {
@@ -2216,6 +2416,39 @@ def _main_impl(argv: list[str] | None = None) -> int:
             else:
                 on_status(f"trace not sealed: {seal_error}")
 
+    catalog_rows = 0
+    if turn_tier != "fast":
+        try:
+            catalog_rows = len(list_modules(workspace=ws))
+        except Exception:
+            catalog_rows = 0
+    first_action_ms = None
+    if route_first_action_at[0] is not None:
+        first_action_ms = round((route_first_action_at[0] - turn_started_at) * 1000.0, 1)
+    route_metadata = {
+        "tier": turn_tier,
+        "attachments": len(attachments),
+        "catalog_rows": catalog_rows,
+        "tool_sequence": route_tool_sequence[:32],
+        "time_to_first_action": first_action_ms,
+    }
+    emit_sideband("route.decided", **route_metadata)
+    _record_route_decision(session, route_metadata)
+    try:
+        from .mission_budget import record_turn_spend
+
+        spend_result = record_turn_spend(
+            tokens=_TURN_TOKEN_SPEND[0], started_at=turn_started_epoch, workspace=ws
+        )
+        if spend_result.get("exceeded") not in ("", None):
+            emit_sideband(
+                "mission.budget",
+                mission=os.environ.get("AGENTS_MISSION_ID", ""),
+                exceeded=str(spend_result.get("exceeded") or ""),
+                item=str((spend_result.get("item") or {}).get("id") or ""),
+            )
+    except Exception:
+        pass
     if turn_artifacts:
         emit_sideband("artifacts", artifacts=turn_artifacts)
     emit(final_text)

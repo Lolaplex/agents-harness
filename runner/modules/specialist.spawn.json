@@ -1,0 +1,55 @@
+{
+  "name": "specialist.spawn",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.specialist_tool",
+  "command_pin": "spawn",
+  "rests_on": "writes <ws>/personas/<slug>/persona.json with role specialist; exit 0 = specialist registered",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 15,
+  "as_tool": true,
+  "commands": {
+    "spawn": {
+      "usage": "spawn SLUG ROLE_PROMPT [--workspace-id WS]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "description": "New specialist id: lowercase letters, digits, dash, underscore"
+          },
+          "role_prompt": {
+            "type": "string",
+            "description": "Role prompt (system_append) defining the specialist's job"
+          },
+          "workspace_id": {
+            "type": "string",
+            "description": "Target workspace id. Defaults to the current workspace."
+          }
+        },
+        "required": ["slug", "role_prompt"]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "slug": {
+        "type": "string",
+        "description": "New specialist id: lowercase letters, digits, dash, underscore"
+      },
+      "role_prompt": {
+        "type": "string",
+        "description": "Role prompt (system_append) defining the specialist's job"
+      },
+      "workspace_id": {
+        "type": "string",
+        "description": "Target workspace id. Defaults to the current workspace."
+      }
+    },
+    "required": ["slug", "role_prompt"]
+  }
+}

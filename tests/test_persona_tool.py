@@ -176,11 +176,188 @@ class TestPersonaTool(unittest.TestCase):
         self.assertIn("session bind declined", err)
         self.assertEqual(list_inbox(self.ws, "cos"), [])
 
+    def test_send_falls_back_to_workspace_inbox_without_store_db(self):
+        rc, out, err = _run(
+            ["send", "cos", "pick this up", "--conversation", "conv_x", "--kind", "note"],
+            self.env,
+        )
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["transport"], "workspace_inbox")
+        self.assertEqual(data["to"], "cos")
+        self.assertEqual(data["from"], "default")
+        self.assertEqual(data["hop"], 0)
+        from agents_workspace.inbox import find_task
+
+        owner, task = find_task(self.ws, data["task_id"])
+        self.assertEqual(owner, "cos")
+        self.assertEqual(task["title"], "pick this up")
+        self.assertEqual(task["mode"], "handoff")
+        self.assertEqual(task["thread_id"], "conv_x")
+        self.assertEqual(task["from_persona"], "default")
+
+    def test_send_hop_guard_and_self_guard(self):
+        env = dict(self.env, AGENTS_PERSONA_HOP="3")
+        rc, _, err = _run(["send", "cos", "x"], env)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("hop limit", err)
+        rc, _, err = _run(["send", "default", "x"], self.env)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("self-message", err)
+
+    def test_send_a2a_store_lane_and_inbox_projection(self):
+        try:
+            from agents_store.db import connect
+            from agents_wire._keys import did_from_secret
+            from klanker.a2a_store import _all_message_envelopes
+        except Exception as exc:
+            self.skipTest(f"a2a lane dependencies unavailable: {exc}")
+
+        conn = connect(self.ws.store_db, check_same_thread=False)
+        conn.close()
+        seed = bytes(range(32))
+        did = did_from_secret(seed)
+        with patch("klanker.oplog_auth.device_secret_bytes", return_value=(seed, did)):
+            rc, out, err = _run(
+                ["send", "cos", "signed body", "--conversation", "conv_signed", "--kind", "note"],
+                self.env,
+            )
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["transport"], "a2a_store")
+        self.assertEqual(data["conversation_id"], "conv_signed")
+        self.assertEqual(data["to"], "cos")
+        self.assertEqual(data["from"], "default")
+        self.assertEqual(data["hop"], 0)
+
+        conn = connect(self.ws.store_db, check_same_thread=False)
+        try:
+            envelopes = _all_message_envelopes(conn)
+        finally:
+            conn.close()
+        self.assertEqual(len(envelopes), 1)
+        envelope = envelopes[0]
+        self.assertEqual(envelope["message_id"], data["message_id"])
+        self.assertEqual(envelope["kind"], "request")
+        self.assertEqual(envelope["payload"]["text"], "signed body")
+        self.assertEqual(envelope["payload"]["metadata"]["persona_kind"], "note")
+        self.assertEqual(envelope["to"]["persona"], "cos")
+        self.assertEqual(envelope["from"]["persona"], "default")
+
+        from agents_workspace.inbox import list_inbox
+
+        self.assertEqual(list_inbox(self.ws, "cos"), [])
+        rc, out, err = _run(["inbox", "cos"], self.env)
+        self.assertEqual(rc, 0, err)
+        inbox = json.loads(out)
+        self.assertEqual(inbox["tasks"], [])
+        self.assertEqual(len(inbox["a2a_messages"]), 1)
+        self.assertEqual(inbox["a2a_messages"][0]["message_id"], data["message_id"])
+
+    def test_send_a2a_parented_messages_use_valid_wire_transitions(self):
+        try:
+            from agents_store.db import connect
+            from agents_wire._keys import did_from_secret
+            from klanker.a2a_store import _all_message_envelopes
+        except Exception as exc:
+            self.skipTest(f"a2a lane dependencies unavailable: {exc}")
+
+        conn = connect(self.ws.store_db, check_same_thread=False)
+        conn.close()
+        seed = bytes(range(32))
+        did = did_from_secret(seed)
+        with patch("klanker.oplog_auth.device_secret_bytes", return_value=(seed, did)):
+            rc, out, err = _run(
+                ["send", "cos", "root", "--conversation", "conv_parent"], self.env
+            )
+            self.assertEqual(rc, 0, err)
+            root_id = json.loads(out)["message_id"]
+
+            rc, out, err = _run(["send", "cos", "follow-up", "--parent", root_id], self.env)
+            self.assertEqual(rc, 0, err)
+            follow_id = json.loads(out)["message_id"]
+
+            cos_env = dict(self.env, AGENTS_PERSONA="cos")
+            rc, out, err = _run(["send", "default", "reply", "--parent", root_id], cos_env)
+            self.assertEqual(rc, 0, err)
+            reply_id = json.loads(out)["message_id"]
+
+        conn = connect(self.ws.store_db, check_same_thread=False)
+        try:
+            envelopes = {row["message_id"]: row for row in _all_message_envelopes(conn)}
+        finally:
+            conn.close()
+        self.assertEqual(envelopes[follow_id]["parent_message_id"], root_id)
+        self.assertEqual(envelopes[follow_id]["kind"], "reply")
+        self.assertEqual(envelopes[reply_id]["parent_message_id"], root_id)
+        self.assertEqual(envelopes[reply_id]["kind"], "reply")
+        self.assertEqual(envelopes[reply_id]["conversation_id"], "conv_parent")
+        self.assertEqual(envelopes[reply_id]["root_task_id"], envelopes[root_id]["root_task_id"])
+
+    def test_send_a2a_peer_policy_refusal_never_falls_back(self):
+        try:
+            from agents_store.db import connect
+            from agents_wire._keys import did_from_secret
+            from klanker.a2a_store import _all_message_envelopes
+        except Exception as exc:
+            self.skipTest(f"a2a lane dependencies unavailable: {exc}")
+
+        (self.ws.personas / "cos" / "persona.json").write_text(
+            json.dumps({"id": "cos", "accepts_messages": False}), encoding="utf-8"
+        )
+        conn = connect(self.ws.store_db, check_same_thread=False)
+        conn.close()
+        seed = bytes(range(32))
+        did = did_from_secret(seed)
+        with patch("klanker.oplog_auth.device_secret_bytes", return_value=(seed, did)):
+            rc, out, err = _run(["send", "cos", "x"], self.env)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        self.assertIn("does not accept messages", err)
+
+        conn = connect(self.ws.store_db, check_same_thread=False)
+        try:
+            self.assertEqual(_all_message_envelopes(conn), [])
+        finally:
+            conn.close()
+        from agents_workspace.inbox import list_inbox
+
+        self.assertEqual(list_inbox(self.ws, "cos"), [])
+
+    def test_send_a2a_validation_failure_never_falls_back(self):
+        from agents_workspace.inbox import list_inbox
+
+        conn = unittest.mock.Mock()
+        conn.close = unittest.mock.Mock()
+
+        def bad_sign(*_args, **_kwargs):
+            raise ValueError("recipient policy refusal")
+
+        lane = {
+            "conn": conn,
+            "secret": b"x" * 32,
+            "did": "did:key:ztest",
+            "sign": bad_sign,
+            "append": unittest.mock.Mock(),
+            "messages": lambda _conn: [],
+        }
+        with patch.object(persona_tool, "_open_a2a_lane", return_value=lane):
+            rc, out, err = _run(["send", "cos", "x"], self.env)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        self.assertIn('"ok": false', err.lower())
+        self.assertIn("recipient policy refusal", err)
+        self.assertEqual(list_inbox(self.ws, "cos"), [])
+        conn.close.assert_called_once_with()
+
     def test_help_json(self):
         rc, out, _ = _run(["--help-json"], self.env)
         spec = json.loads(out)
         self.assertEqual(spec["commands"]["list"]["side_effects"], "read-only")
         self.assertEqual(spec["commands"]["ask"]["side_effects"], "mutating")
+        self.assertEqual(spec["commands"]["send"]["side_effects"], "mutating")
+        self.assertIn("send TO BODY", spec["commands"]["send"]["usage"])
 
     def test_peer_policy_refusal_exit(self):
         (self.ws.personas / "cos" / "persona.json").write_text(

@@ -32,6 +32,34 @@ _PRE_PR = "repo.pre_pr"
 
 CORDIS_TOOL_NAMES = ("list_catalog", "load_schema", "call_job", "clarify")
 
+
+def _is_browser_cli_mirror(row: dict[str, Any]) -> bool:
+    name = str(row.get("name") or "").strip().lower()
+    kind = str(row.get("kind") or "").strip().lower()
+    return kind != "mcp_remote" and (name == "mcp.browser" or name.startswith("mcp.browser."))
+
+
+def _is_live_agents_browser_entry(row: dict[str, Any]) -> bool:
+    name = str(row.get("name") or "").strip().lower()
+    kind = str(row.get("kind") or "").strip().lower()
+    return kind == "mcp_remote" and name.startswith("mcp.agents-browser.")
+
+
+def _dedupe_browser_cli_mirrors(
+    rows: list[dict[str, Any]],
+    query: str = "",
+    *,
+    live_present: bool | None = None,
+) -> list[dict[str, Any]]:
+    if query.strip().lower() == "mcp.browser.argv":
+        return rows
+    if live_present is None:
+        live_present = any(_is_live_agents_browser_entry(row) for row in rows)
+    if not live_present:
+        return rows
+    return [row for row in rows if not _is_browser_cli_mirror(row)]
+
+
 _LIST_CATALOG_SCHEMA = {
     "type": "object",
     "properties": {
@@ -689,8 +717,10 @@ def run_cordis_tool(
             ),
             room_mode=room_mode,
         )
+        browser_live = any(_is_live_agents_browser_entry(row) for row in rows)
         if kind:
             rows = [m for m in rows if str(m.get("kind") or "").lower() == kind]
+        explicit_browser_argv = query == "mcp.browser.argv"
         if query:
             names = {str(m.get("name") or "") for m in rows}
             rows = [
@@ -700,7 +730,9 @@ def run_cordis_tool(
                 or catalog_domain(m, names).lower() == query
                 or query in catalog_domain(m, names).lower()
                 or query in str(m.get("mcp_server") or "").lower()
+                or (explicit_browser_argv and _is_browser_cli_mirror(m))
             ]
+        rows = _dedupe_browser_cli_mirrors(rows, query=query, live_present=browser_live)
         lines = []
         for m in rows:
             line = f"{m['name']}\tkind={m.get('kind')}\twhen={m.get('when')}\t{m.get('rests_on', '')}"
