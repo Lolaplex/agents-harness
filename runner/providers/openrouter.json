@@ -14,5 +14,7 @@
   "key_env": "OPENROUTER_API_KEY",
   "key_required": true,
   "model_env": "OPENROUTER_MODEL",
-  "auto_discover": true
+  "auto_discover": true,
+  "vision": true,
+  "capabilities": ["vision"]
 }

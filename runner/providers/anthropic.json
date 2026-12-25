@@ -17,5 +17,7 @@
   "headers": {
     "anthropic-version": "2023-06-01"
   },
-  "auto_discover": true
+  "auto_discover": true,
+  "vision": true,
+  "capabilities": ["vision"]
 }
