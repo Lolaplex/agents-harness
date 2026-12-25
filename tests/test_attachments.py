@@ -27,6 +27,21 @@ class TestAttachments(unittest.TestCase):
             self.assertTrue(vision_enabled({"vision": True}))
             self.assertTrue(vision_enabled({"capabilities": ["vision"]}))
 
+    def test_builtin_openai_compat_providers_advertise_vision(self):
+        providers_dir = Path(__file__).resolve().parents[1] / "runner" / "providers"
+        env = {k: v for k, v in os.environ.items() if k != "AGENTS_VISION"}
+        with patch.dict(os.environ, env, clear=True):
+            checked = 0
+            for path in sorted(providers_dir.glob("*.json")):
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                if manifest.get("kind") == "openai_compat":
+                    checked += 1
+                    self.assertTrue(
+                        vision_enabled(manifest),
+                        f"{path.name} must advertise vision capability",
+                    )
+            self.assertGreaterEqual(checked, 7)
+
     def test_render_path_text_or_image_part(self):
         with tempfile.TemporaryDirectory() as tmp:
             image = Path(tmp) / "shot.png"

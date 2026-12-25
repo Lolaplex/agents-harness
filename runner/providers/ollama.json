@@ -14,5 +14,7 @@
   "key_env": "OLLAMA_API_KEY",
   "key_required": false,
   "model_env": "OLLAMA_MODEL",
-  "auto_discover": true
+  "auto_discover": true,
+  "vision": true,
+  "capabilities": ["vision"]
 }

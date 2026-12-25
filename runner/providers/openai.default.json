@@ -10,5 +10,7 @@
   "idle_sec": 20,
   "url_env": "LLM_BASE_URL",
   "key_env": "LLM_API_KEY",
-  "model_env": "LLM_MODEL"
+  "model_env": "LLM_MODEL",
+  "vision": true,
+  "capabilities": ["vision"]
 }
