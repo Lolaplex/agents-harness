@@ -54,6 +54,20 @@ class SessionGateError(Exception):
     """A configured bind failed; the tool must not run (fail closed)."""
 
 
+def _bind_timeout_sec() -> float:
+    """Subprocess bind timeout in seconds. ``AGENTS_SESSION_BIND_TIMEOUT``
+    overrides the default (30s) so Windows Defender / cold Python startups
+    do not cause spurious ``session host bind failed`` timeouts. Values
+    below 1s clamp to 1s; invalid values fall back to the default."""
+    raw = os.environ.get("AGENTS_SESSION_BIND_TIMEOUT", "").strip()
+    if not raw:
+        return 30.0
+    try:
+        return max(1.0, float(raw))
+    except ValueError:
+        return 30.0
+
+
 def register_session_gate(fn):
     """In-process bind hook (called once per process, first host-local
     tool). Preferred over the env cmd when the host registers one —
@@ -193,7 +207,7 @@ def _run_bind(session: str, source: str, workspace: object) -> dict[str, Any]:
     if not argv:
         raise SessionGateError("bind cmd template produced empty argv")
     try:
-        res = subprocess.run(argv, capture_output=True, timeout=10)
+        res = subprocess.run(argv, capture_output=True, timeout=_bind_timeout_sec())
     except Exception as exc:  # noqa: BLE001  OSError/TimeoutExpired: fail closed
         raise SessionGateError(f"bind cmd failed: {exc}") from exc
     if res.returncode != 0:
