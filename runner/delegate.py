@@ -518,6 +518,7 @@ def spawn(
         "mission_id": mission_id or os.environ.get("AGENTS_MISSION_ID", "").strip(),
         "title": title,
         "created": datetime.now(timezone.utc).isoformat(),
+        "parent_user_id": os.environ.get("AGENTS_RESOLVED_USER_ID", ""),
     }
     _write_json(ddir / "meta.json", meta)
     _write_ledger(depth + 1)
@@ -576,6 +577,9 @@ def _run_supervisor(dlg_id: str) -> int:
         argv.append(f"--model={meta['model']}")
     if meta.get("persona"):
         argv.append(f"--persona={meta['persona']}")
+    parent_uid = str(meta.get("parent_user_id") or "")
+    if parent_uid:
+        argv.append(f"--user-id={parent_uid}")
     out_f = ddir / "out.log"
     err_f = ddir / "err.log"
     code = 1
