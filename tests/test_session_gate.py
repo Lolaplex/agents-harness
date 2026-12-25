@@ -853,6 +853,15 @@ class TestBypassPaths(unittest.TestCase):
         with patch.dict(os.environ, {"AGENTS_SESSION_BIND_TIMEOUT": "bogus"}):
             self.assertEqual(session_gate._bind_timeout_sec(), 30.0)
 
+    def test_decline_surfaces_host_reason(self):
+        session_gate.register_session_gate(
+            lambda _s, _t, _w: {"bound": False, "reason": "git executable missing"}
+        )
+        with self.assertRaises(session_gate.SessionGateError) as ctx:
+            session_gate.maybe_bind("ses_r1", "fs.read")
+        self.assertIn("session bind declined by host", str(ctx.exception))
+        self.assertIn("git executable missing", str(ctx.exception))
+
 
 if __name__ == "__main__":
 
