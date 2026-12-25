@@ -225,7 +225,9 @@ def _apply_result(result: dict[str, Any]) -> None:
     before the triggering tool runs, so the first edit lands in the
     session worktree."""
     if result.get("bound") is False:
-        raise SessionGateError("session bind declined by host")
+        reason = str(result.get("reason") or "").strip()
+        msg = f"session bind declined by host: {reason}" if reason else "session bind declined by host"
+        raise SessionGateError(msg)
     workdir = str(result.get("workdir") or "").strip()
     if not workdir:
         return
