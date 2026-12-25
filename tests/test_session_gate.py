@@ -842,6 +842,18 @@ class TestBypassPaths(unittest.TestCase):
         bind.assert_not_called()
         ex.assert_not_called()
 
+    def test_bind_timeout_sec_default_and_env(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENTS_SESSION_BIND_TIMEOUT", None)
+            self.assertEqual(session_gate._bind_timeout_sec(), 30.0)
+        with patch.dict(os.environ, {"AGENTS_SESSION_BIND_TIMEOUT": "5"}):
+            self.assertEqual(session_gate._bind_timeout_sec(), 5.0)
+        with patch.dict(os.environ, {"AGENTS_SESSION_BIND_TIMEOUT": "0.2"}):
+            self.assertEqual(session_gate._bind_timeout_sec(), 1.0)
+        with patch.dict(os.environ, {"AGENTS_SESSION_BIND_TIMEOUT": "bogus"}):
+            self.assertEqual(session_gate._bind_timeout_sec(), 30.0)
+
 
 if __name__ == "__main__":
+
     unittest.main()
