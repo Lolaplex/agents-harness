@@ -1881,6 +1881,72 @@ def _main_impl(argv: list[str] | None = None) -> int:
             provider_name = os.environ.get("LLM_PROVIDER", "").strip() or selected_provider_name()
         except Exception:
             provider_name = os.environ.get("LLM_PROVIDER", "").strip()
+
+    prior_llm_provider = os.environ.get("LLM_PROVIDER")
+    prior_llm_model = os.environ.get("LLM_MODEL")
+    if provider_name:
+        os.environ["LLM_PROVIDER"] = provider_name
+    if args.model:
+        os.environ["LLM_MODEL"] = args.model
+    try:
+        return _completion_turn(
+            args=args,
+            ws=ws,
+            resolved=resolved,
+            session=session,
+            user_text=user_text,
+            retry_turn=retry_turn,
+            attachments=attachments,
+            turn_tier=turn_tier,
+            session_events=session_events,
+            profile=profile,
+            project=project,
+            timezone_name=timezone_name,
+            actor=actor,
+            room_mode=room_mode,
+            ws_shared=ws_shared,
+            speaker_label=speaker_label,
+            speaker_profile=speaker_profile,
+            persona_id=persona_id,
+            provider_name=provider_name,
+            turn_started_at=turn_started_at,
+            turn_started_epoch=turn_started_epoch,
+        )
+    finally:
+        if prior_llm_provider is None:
+            os.environ.pop("LLM_PROVIDER", None)
+        else:
+            os.environ["LLM_PROVIDER"] = prior_llm_provider
+        if prior_llm_model is None:
+            os.environ.pop("LLM_MODEL", None)
+        else:
+            os.environ["LLM_MODEL"] = prior_llm_model
+
+
+def _completion_turn(
+    *,
+    args: argparse.Namespace,
+    ws: Any,
+    resolved: Any,
+    session: str,
+    user_text: str,
+    retry_turn: bool,
+    attachments: list[str],
+    turn_tier: str,
+    session_events: list[Any] | None,
+    profile: dict[str, Any],
+    project: str,
+    timezone_name: str,
+    actor: dict[str, Any],
+    room_mode: bool,
+    ws_shared: bool,
+    speaker_label: str,
+    speaker_profile: dict[str, str],
+    persona_id: str,
+    provider_name: str,
+    turn_started_at: float,
+    turn_started_epoch: float,
+) -> int:
     provider_manifest = find_provider(provider_name) if provider_name else None
     vision = vision_enabled(provider_manifest)
 

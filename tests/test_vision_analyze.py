@@ -68,6 +68,70 @@ class TestVisionAnalyze(unittest.TestCase):
                 out = vision_analyze.analyze(str(self.img))
         self.assertTrue(out["ok"])
 
+    def test_relative_image_anchors_to_agents_workdir(self):
+        work = Path(self.tmp.name) / "work"
+        other_cwd = Path(self.tmp.name) / "cwd"
+        inbox = work / ".relay-inbox"
+        inbox.mkdir(parents=True)
+        other_cwd.mkdir()
+        rel_img = inbox / "pic.png"
+        rel_img.write_bytes(b"\x89PNG\r\n\x1a\nfakepng")
+        fake = _FakeProvider()
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(other_cwd)
+            with patch.dict(
+                os.environ,
+                {"AGENTS_WORKDIR": str(work), "AGENTS_WORKDIR_LOCK": "0"},
+            ):
+                with patch.object(vision_analyze, "get_provider", return_value=fake):
+                    out = vision_analyze.analyze(".relay-inbox/pic.png")
+        finally:
+            os.chdir(old_cwd)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["image"], str(rel_img.resolve(strict=False)))
+
+    def test_env_provider_and_llm_model_resolve_openrouter(self):
+        from runner import providers
+
+        captured = {}
+
+        class _Response:
+            headers = {"Content-Type": "application/json"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps(
+                    {"choices": [{"message": {"content": "vision ok"}}]}
+                ).encode("utf-8")
+
+        def fake_open(http_req, timeout, retries, on_status=None):
+            captured["url"] = http_req.full_url
+            captured["body"] = json.loads(http_req.data.decode("utf-8"))
+            return _Response()
+
+        env = {
+            "LLM_PROVIDER": "openrouter",
+            "LLM_MODEL": "deepseek/test",
+            "OPENROUTER_API_KEY": "test-key",
+            "OPENROUTER_BASE_URL": "",
+            "AGENTS_WORKDIR_LOCK": "0",
+        }
+        with patch.dict(os.environ, env):
+            with patch.object(providers, "_open_with_retry", side_effect=fake_open):
+                out = vision_analyze.analyze(str(self.img))
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["provider"], "openrouter")
+        self.assertEqual(captured["body"]["model"], "deepseek/test")
+        self.assertTrue(
+            captured["url"].startswith("https://openrouter.ai/api/v1/chat/completions")
+        )
+
     def test_bad_inputs(self):
         with self.assertRaises(ValueError):
             vision_analyze.analyze(str(self.tmp.name))
