@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -60,7 +61,12 @@ def analyze(
     provider_name: str = "",
     model: str = "",
 ) -> dict[str, Any]:
-    path = Path(image).expanduser().resolve(strict=False)
+    raw = Path(image).expanduser()
+    if not raw.is_absolute():
+        wd = os.environ.get("AGENTS_WORKDIR", "").strip()
+        if wd:
+            raw = Path(wd).expanduser() / raw
+    path = raw.resolve(strict=False)
     _confine_image_path(path)
     mime = IMAGE_TYPES.get(path.suffix.lower())
     if mime is None:
@@ -97,7 +103,7 @@ def analyze(
     ]
     req = CompletionRequest(
         messages=[{"role": "user", "content": content}],
-        model=model,
+        model=(model or "").strip() or os.environ.get("LLM_MODEL", "").strip(),
         extra={"stream": False},
     )
     result = provider.complete(req)
