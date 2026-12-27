@@ -15,6 +15,7 @@ from .executor import execute_job, list_schedules, present_job_result
 from .helpjson import with_discovered_commands
 from .loop import build_payload
 from .modules import find_module, list_modules
+from .orchestrator import mode as orchestrator_mode
 from .providers import list_providers
 from . import session_gate
 from .user_profile import load_user_profile
@@ -234,6 +235,46 @@ def persona_handoff(
     if wake:
         args["wake"] = True
     return _cordis_job("persona.handoff", args, session=session)
+
+
+def specialist_list(session: str = "") -> str:
+    """List the specialists of this workspace: id, role, model. Look here
+    before you hand out work or create a new role."""
+    return _cordis_job("specialist.list", {}, session=session)
+
+
+def specialist_delegate(
+    specialist: str,
+    task_brief: str,
+    title: str = "",
+    provider: str = "",
+    model: str = "",
+    reasoning: str = "",
+    continue_task: str = "",
+    session: str = "",
+) -> str:
+    """Hand one job to a specialist. It runs in the background and its result
+    comes back into this chat by itself, so end your turn after handing out.
+    ``continue_task`` is the task_id of a finished job: same specialist, next
+    round, memory kept. Leave provider/model/reasoning empty for the default."""
+    args = {"specialist": specialist, "task_brief": task_brief}
+    for key, value in (("title", title), ("provider", provider), ("model", model),
+                       ("reasoning", reasoning), ("continue_task", continue_task)):
+        if value.strip():
+            args[key] = value.strip()
+    return _cordis_job("specialist.delegate", args, session=session)
+
+
+def specialist_spawn(slug: str, role_prompt: str, session: str = "") -> str:
+    """Create a lasting specialist role. Only for work that will come back."""
+    return _cordis_job(
+        "specialist.spawn", {"slug": slug, "role_prompt": role_prompt}, session=session)
+
+
+# Only a lead hands out work; everyone else would just be refused.
+if orchestrator_mode() == "lead":
+    for _tool in (specialist_list, specialist_delegate, specialist_spawn):
+        mcp.tool()(_tool)
 
 
 def main() -> None:

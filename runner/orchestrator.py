@@ -39,6 +39,14 @@ WORKER_PROMPT_NOTE = (
     "Your last message is your report to the lead, not to the user: what you did, the result, where files are, what you checked, what is open. Keep it short; put long output into files and name them. If you cannot go on, say exactly what you need; the lead can continue this job and you keep your memory."
 )
 
+_EXTERNAL_LEAD = (
+    "You run inside klanker, a chat app with its own team of specialists. Its tools are on your MCP server `klanker`; the dotted names in these rules are written with an underscore there (specialist.delegate is specialist_delegate). For one-off work use the specialist `helper` instead of job.dispatch.\n"
+    "Hand out work only with these tools. Never use your own sub-agents or background tasks for it: the user cannot see or stop them here."
+)
+_EXTERNAL_WORKER = (
+    "You run inside klanker. Its tools are on your MCP server `klanker`; persona.ask is persona_ask there. Do not start sub-agents or background tasks of your own."
+)
+
 _MEMORY_SERVERS = {"memory", "agents_memory"}
 _CALENDAR_SERVERS = {"calendar", "agents_calendar"}
 _BROWSER_SERVERS = {"browser", "agents_browser"}
@@ -321,3 +329,22 @@ def prompt_note() -> str:
     if current == "worker":
         return WORKER_PROMPT_NOTE
     return ""
+
+
+def external_note(persona: str = "", workspace: Any = None) -> str:
+    """What a foreign agent must be told about its place in klanker.
+
+    It never sees the loop's system prompt, so the mode rules and the text of
+    its role have to travel with the message.
+    """
+    current = mode()
+    if current not in {"lead", "worker"}:
+        return ""
+    chunks = [_EXTERNAL_LEAD if current == "lead" else _EXTERNAL_WORKER, prompt_note()]
+    if current == "worker":
+        from .personas import load_persona
+
+        role = str((load_persona(persona, workspace) or {}).get("system_append") or "").strip()
+        if role:
+            chunks.append(f"Your role:\n{role}")
+    return "\n\n".join(chunks)
