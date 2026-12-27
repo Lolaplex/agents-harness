@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- External agents (ACP) can lead and work in klanker (`mcp_server.py`, `orchestrator.py`): a lead gets `specialist_list`, `specialist_delegate` and `specialist_spawn` as tools, and `external_note` carries the rules and the role text they never saw before, so they no longer hide work in their own sub-agents.
 - Lead and worker turns (`AGENTS_ORCHESTRATOR_MODE=lead|worker`): a lead keeps all its tools and learns how to hand out work, check results and send the same specialist into another round; a worker does its own brief and is refused, visibly, when it tries to hand work on. `1` keeps the strict tool split.
 - Jobs carry their own model: `specialist.delegate` and `job.dispatch` take `provider`, `model` and `reasoning`, `specialist.delegate` takes `continue_task` for the next round with memory, `specialist.spawn` and `specialist.configure` store a default model. `specialist.list` shows what each specialist is for, and spawning an existing one returns it instead of failing.
 - `job.list`, `job.status` and `job.cancel` can be answered by the host (`AGENTS_JOB_CMD`), so one list covers all jobs. A specialist inside a job may ask colleagues up to `AGENTS_JOB_MAX_ASKS` (3) questions.
