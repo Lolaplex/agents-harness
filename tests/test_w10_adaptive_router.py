@@ -70,7 +70,7 @@ class TestClassifyTurn(unittest.TestCase):
             "danke",
             "vielen Dank",
             "thanks",
-            "ok",
+            "ok danke",
             "cool",
             "nice",
             "wie gehts?",

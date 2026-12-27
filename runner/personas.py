@@ -1,7 +1,9 @@
 """Persona manifests: system prompt fragments without tool explosion.
 
-Workspace personas (``<ws>/personas/<id>/persona.json``) win over package
-personas (``runner/personas/<name>.json``) with the same id. Personas are
+Workspace personas (``<ws>/personas/<id>/persona.json``) win over synced
+workspace personas in ``<ws>/store.db`` and package personas
+(``runner/personas/<name>.json``) with the same id. Synced rows are the
+portable projection of personas created on another device. Personas are
 equal - a role (e.g. CoS) is a persona with a role description, not a
 higher layer. A persona may keep optional private notes in
 ``<ws>/personas/<id>/notes.md``; workspace memory stays shared.
@@ -15,10 +17,15 @@ create cannot claim them.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
+import sqlite3
 from pathlib import Path
 
 PERSONAS_DIR = Path(__file__).parent / "personas"
+log = logging.getLogger(__name__)
+_PERSONA_ID_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 def _workspace_personas_dir(workspace) -> Path | None:
@@ -56,6 +63,98 @@ def _load_file(path: Path, name: str, *, allowlist: bool = False) -> dict | None
     return data
 
 
+def _workspace_dir(workspace) -> Path | None:
+    if workspace is not None:
+        raw = getattr(workspace, "dir", "")
+        if raw:
+            return Path(raw)
+    root = _workspace_personas_dir(workspace)
+    return root.parent if root is not None else None
+
+
+def _valid_synced_persona_id(raw) -> bool:
+    pid = str(raw or "").strip()
+    return bool(pid and _PERSONA_ID_OK.match(pid)) and \
+        "/" not in pid and "\\" not in pid and ".." not in pid
+
+
+def _store_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def _iter_synced(workspace) -> tuple[list[dict], set[str]]:
+    """Synced rows plus lifecycle-hidden ids from ``<ws>/store.db``."""
+    ws_dir = _workspace_dir(workspace)
+    if ws_dir is None:
+        return [], set()
+    db = ws_dir / "store.db"
+    if not db.is_file():
+        return [], set()
+    conn = None
+    try:
+        conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5.0)
+        raw_rows = conn.execute(
+            "SELECT e, a, v FROM v_current"
+            " WHERE e LIKE 'persona:%' AND a LIKE 'persona:%'"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        if db.exists():
+            log.warning("cannot read synced personas from %s: %s", db, exc)
+        return [], set()
+    finally:
+        if conn is not None:
+            conn.close()
+
+    attrs_by_id: dict[str, dict[str, object]] = {}
+    for entity, attr, value in raw_rows:
+        if not isinstance(entity, str) or not isinstance(attr, str):
+            continue
+        if not entity.startswith("persona:") or not attr.startswith("persona:"):
+            continue
+        pid = entity[len("persona:"):]
+        if not _valid_synced_persona_id(pid):
+            continue
+        attrs_by_id.setdefault(pid, {})[attr[len("persona:"):]] = value
+
+    rows = []
+    hidden = set()
+    for pid in sorted(attrs_by_id):
+        attrs = attrs_by_id[pid]
+        if _store_text(attrs.get("deleted")) == "true" or \
+                _store_text(attrs.get("archived")) == "true":
+            hidden.add(pid)
+            continue
+        doc = {}
+        raw_doc = _store_text(attrs.get("json"))
+        if raw_doc:
+            try:
+                parsed = json.loads(raw_doc)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                doc = parsed
+        row = {k: v for k, v in doc.items() if k in WS_PERSONA_FIELDS}
+        name = _store_text(attrs.get("name")).strip()
+        role = _store_text(attrs.get("role")).strip()
+        prompt = _store_text(attrs.get("prompt")).strip()
+        if name:
+            row["name"] = name
+        if role:
+            row["role"] = role
+        if prompt:
+            row["system_append"] = prompt
+        row["id"] = pid
+        if not str(row.get("name") or "").strip():
+            row["name"] = pid
+        row["source"] = "synced"
+        rows.append(row)
+    return rows, hidden
+
+
 def _iter_workspace(workspace) -> list[dict]:
     root = _workspace_personas_dir(workspace)
     if root is None or not root.is_dir():
@@ -84,11 +183,22 @@ def _iter_package() -> list[dict]:
 
 
 def list_personas(workspace=None) -> list[dict]:
-    """Workspace personas first; package personas fill in missing ids."""
-    rows = _iter_workspace(workspace)
+    """Workspace disk, then synced-only rows; package personas fill missing ids."""
+    synced, hidden = _iter_synced(workspace)
+    hidden_keys = {pid.lower() for pid in hidden}
+    rows = [
+        row for row in _iter_workspace(workspace)
+        if str(row.get("id", "")).lower() not in hidden_keys
+    ]
     seen = {str(r.get("id", "")).lower() for r in rows}
+    for row in synced:
+        key = str(row.get("id", "")).lower()
+        if key not in seen and key not in hidden_keys:
+            rows.append(row)
+            seen.add(key)
     for row in _iter_package():
-        if str(row.get("id", "")).lower() not in seen:
+        key = str(row.get("id", "")).lower()
+        if key not in seen and key not in hidden_keys:
             rows.append(row)
     return rows
 

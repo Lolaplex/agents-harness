@@ -86,6 +86,32 @@ _SESSION_OR_TECH_WORDS = re.compile(
 )
 
 
+# Continuation / repeat / confirm-work requests are never pure conversational:
+# they always refer back to prior work, so they need at least the `agent` tier
+# even when they are short and contain no technical vocabulary.
+_CONTINUATION = re.compile(
+    r"(?<!\w)(?:"
+    r"try\s+again|again|retry|redo|repeat|continue|resume|proceed|"
+    r"go\s+ahead|go\s+on|do\s+it|"
+    r"nochmal|noch\s+mal|noch\s+einmal|erneut|wiederhol\w*|versuch\w*|probier\w*|"
+    r"weitermachen|weiter|fortfahren|mach\s+das|mach\s+es|mach\s+mal|"
+    r"leg\s+los|los\s+geht.s|starte\w*"
+    r")(?!\w)",
+    re.IGNORECASE,
+)
+
+# Bare confirmations only count as continuation when they are the whole
+# message (ignoring punctuation) — "ok danke" is a reaction, not a confirm.
+_CONTINUATION_WHOLE = re.compile(
+    r"^\W*(?:yes|yep|sure|ok|okay|go|ja|jo|jep|klar|passt|gerne|bitte|los|mach)\W*$",
+    re.IGNORECASE,
+)
+
+
+def _is_continuation(text: str) -> bool:
+    return bool(_CONTINUATION.search(text) or _CONTINUATION_WHOLE.match(text.strip()))
+
+
 def _clean_words(text: str) -> str:
     """Lowercase word form for structural short-turn checks."""
     text = text.strip().lower().replace("'", "").replace("’", "").replace("`", "")
@@ -152,6 +178,8 @@ def is_pure_conversational(prompt: str) -> bool:
         return False
     if _EXPLICIT_DEEP.search(text) or _has_session_or_tech_reference(text):
         return False
+    if _is_continuation(text):
+        return False
     clean = _clean_words(text)
     words = clean.split() if clean else []
     if not words or len(words) > _PURE_CONVERSATIONAL_MAX_WORDS:
@@ -193,6 +221,8 @@ def _fast_candidate(prompt: str) -> bool:
     if _has_workspace_or_code_reference(prompt) or _has_action_intent(text):
         return False
     if _EXPLICIT_DEEP.search(text):
+        return False
+    if _is_continuation(text):
         return False
     return is_pure_conversational(prompt) or _short_self_contained_question(prompt, text)
 

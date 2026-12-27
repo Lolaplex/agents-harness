@@ -3,7 +3,7 @@
   "kind": "mcp",
   "when": "on_request",
   "cadence": "on_request",
-  "verb": "python -m runner.persona_tool inbox",
+  "verb": "python -m runner.persona_tool",
   "rests_on": "agents_workspace.inbox task files; exit 0 = listed",
   "expected_exit": 0,
   "mutates": false,
@@ -22,5 +22,26 @@
       }
     },
     "required": []
+  },
+  "command_pin": "inbox",
+  "commands": {
+    "inbox": {
+      "usage": "inbox [PERSONA] [--status STATUS]",
+      "side_effects": "read-only",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "persona": {
+            "type": "string",
+            "description": "Persona id whose inbox to read (default: AGENTS_PERSONA)"
+          },
+          "status": {
+            "type": "string",
+            "description": "Filter: open|running|done|failed"
+          }
+        },
+        "required": []
+      }
+    }
   }
 }

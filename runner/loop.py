@@ -1882,6 +1882,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
         except Exception:
             provider_name = os.environ.get("LLM_PROVIDER", "").strip()
 
+    # Turns this one starts (specialists, delegates) run on the same model
+    # unless told otherwise; tool processes cannot see the argv pick.
+    for key, value in (
+        ("AGENTS_TURN_PROVIDER", provider_name),
+        ("AGENTS_TURN_MODEL", args.model),
+        ("AGENTS_TURN_REASONING", args.reasoning),
+    ):
+        if value:
+            os.environ[key] = str(value)
+        else:
+            os.environ.pop(key, None)
     prior_llm_provider = os.environ.get("LLM_PROVIDER")
     prior_llm_model = os.environ.get("LLM_MODEL")
     if provider_name:

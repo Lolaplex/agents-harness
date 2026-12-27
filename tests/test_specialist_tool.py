@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -60,6 +61,29 @@ class TestSpecialistTool(unittest.TestCase):
         self.assertIn("cos", ids)
         self.assertIn("ops", ids)
         self.assertEqual(data["workspace"], "ws1")
+
+    def test_list_includes_synced_only_specialist(self):
+        conn = sqlite3.connect(self.ws.store_db)
+        try:
+            conn.execute("CREATE TABLE v_current (e TEXT, a TEXT, v TEXT)")
+            conn.executemany(
+                "INSERT INTO v_current (e, a, v) VALUES (?, ?, ?)",
+                [
+                    ("persona:remote", "persona:name", "Remote Specialist"),
+                    ("persona:remote", "persona:role", "specialist"),
+                    ("persona:remote", "persona:prompt", "Work remotely."),
+                ],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        rc, out, err = _run(["list"], self.env)
+        self.assertEqual(rc, 0, err)
+        rows = json.loads(out)["specialists"]
+        row = next((r for r in rows if r["id"] == "remote"), None)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["name"], "Remote Specialist")
+        self.assertEqual(row["source"], "synced")
 
     def test_list_excludes_non_specialist_roles(self):
         (self.ws.personas / "cos" / "persona.json").write_text(
