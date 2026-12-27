@@ -635,10 +635,11 @@ def _augment_system(
     speaker_profile: "dict[str, str] | None" = None,
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
-    from .orchestrator import ORCHESTRATOR_PROMPT_NOTE, enabled as orchestrator_enabled
+    from .orchestrator import prompt_note as orchestrator_prompt_note
 
-    if orchestrator_enabled():
-        chunks.append(ORCHESTRATOR_PROMPT_NOTE)
+    note = orchestrator_prompt_note()
+    if note:
+        chunks.append(note)
     chunks.append(FENCE_SYSTEM_NOTE)
     chunks.append(RETRIEVAL_NOTE)
     chunks.append(SEARCH_NOTE)
@@ -1881,7 +1882,6 @@ def _main_impl(argv: list[str] | None = None) -> int:
             provider_name = os.environ.get("LLM_PROVIDER", "").strip() or selected_provider_name()
         except Exception:
             provider_name = os.environ.get("LLM_PROVIDER", "").strip()
-
     # Turns this one starts (specialists, delegates) run on the same model
     # unless told otherwise; tool processes cannot see the argv pick.
     for key, value in (
@@ -1893,6 +1893,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             os.environ[key] = str(value)
         else:
             os.environ.pop(key, None)
+
     prior_llm_provider = os.environ.get("LLM_PROVIDER")
     prior_llm_model = os.environ.get("LLM_MODEL")
     if provider_name:

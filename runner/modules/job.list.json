@@ -25,5 +25,8 @@
     "type": "object",
     "properties": {},
     "required": []
-  }
+  },
+  "extra_allow": [
+    "AGENTS_JOB_CMD"
+  ]
 }

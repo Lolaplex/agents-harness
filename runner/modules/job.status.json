@@ -1,11 +1,12 @@
 {
   "name": "job.status",
+  "description": "One look at a job. Results arrive by themselves; do not poll.",
   "kind": "mcp",
   "when": "on_request",
   "cadence": "on_request",
   "verb": "python -m runner.job_tool",
   "command_pin": "status",
-  "rests_on": "runner.delegate background job engine; exit 0 = job status read",
+  "rests_on": "runner.delegate background job engine or AGENTS_JOB_CMD; exit 0 = job status read. One look at a job. Results arrive by themselves; do not poll.",
   "expected_exit": 0,
   "mutates": false,
   "timeout_sec": 20,
@@ -39,5 +40,8 @@
     "required": [
       "job_id"
     ]
-  }
+  },
+  "extra_allow": [
+    "AGENTS_JOB_CMD"
+  ]
 }

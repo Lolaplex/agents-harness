@@ -12,7 +12,7 @@
   "as_tool": true,
   "commands": {
     "spawn": {
-      "usage": "spawn SLUG ROLE_PROMPT [--workspace-id WS]",
+      "usage": "spawn SLUG ROLE_PROMPT [--provider NAME] [--model ID] [--workspace-id WS]",
       "side_effects": "mutating",
       "parameters": {
         "type": "object",
@@ -25,12 +25,23 @@
             "type": "string",
             "description": "Role prompt (system_append) defining the specialist's job"
           },
+          "provider": {
+            "type": "string",
+            "description": "Provider for this job. Leave out to inherit."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."
+          },
           "workspace_id": {
             "type": "string",
             "description": "Target workspace id. Defaults to the current workspace."
           }
         },
-        "required": ["slug", "role_prompt"]
+        "required": [
+          "slug",
+          "role_prompt"
+        ]
       }
     }
   },
@@ -45,11 +56,22 @@
         "type": "string",
         "description": "Role prompt (system_append) defining the specialist's job"
       },
+      "provider": {
+        "type": "string",
+        "description": "Provider for this job. Leave out to inherit."
+      },
+      "model": {
+        "type": "string",
+        "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."
+      },
       "workspace_id": {
         "type": "string",
         "description": "Target workspace id. Defaults to the current workspace."
       }
     },
-    "required": ["slug", "role_prompt"]
+    "required": [
+      "slug",
+      "role_prompt"
+    ]
   }
 }
