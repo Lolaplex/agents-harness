@@ -561,6 +561,15 @@ def spawn(
     return {"id": dlg_id, "session": session, "pid": proc.pid, "state": "running"}
 
 
+def _is_external_agent(provider: str) -> bool:
+    """A foreign ACP agent runs its own loop; the relay drives it."""
+    if not provider.startswith("acp."):
+        return False
+    from .providers import find_provider
+
+    return (find_provider(provider) or {}).get("kind") == "acp-agent"
+
+
 def _run_supervisor(dlg_id: str) -> int:
     """Child process: run the delegate turn, capture output, record the exit."""
     ddir = _dir(dlg_id)
@@ -568,11 +577,14 @@ def _run_supervisor(dlg_id: str) -> int:
     session = str(meta.get("session") or "")
     # ``--opt=value`` form everywhere: a task (or id) starting with "-" must not
     # be parsed as another option by the child loop's argparse.
+    if _is_external_agent(str(meta.get("provider") or "")):
+        head = ["agents_relay", "acp-run"]
+    else:
+        head = ["runner.loop", "--detached-session"]
     argv = [
         sys.executable,
         "-m",
-        "runner.loop",
-        "--detached-session",
+        *head,
         f"--session={session}",
         "--channel=delegate",
         f"--user={dlg_id}",
