@@ -19,7 +19,7 @@ from runner.router import classify_turn, is_pure_conversational
 
 class TestPureConversationalRouter(unittest.TestCase):
     def test_pure_greetings_thanks_and_acknowledgements_stay_fast_after_tool_history(self):
-        prompts = ["Hi", "Hello", "Hey", "Danke", "Danke!", "Ok", "Alles klar", "Moin"]
+        prompts = ["Hi", "Hello", "Hey", "Danke", "Danke!", "Ok danke", "Alles klar", "Moin"]
         for prompt in prompts:
             with self.subTest(prompt=prompt):
                 self.assertTrue(is_pure_conversational(prompt))

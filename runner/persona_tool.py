@@ -159,7 +159,7 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     from agents_workspace.inbox import list_inbox
 
     ws = _ws()
-    persona = (args.persona or "").strip() or _sender()
+    persona = (args.persona or args.persona_flag or "").strip() or _sender()
     if not persona:
         raise SystemExit(_err("inbox needs a persona id (arg or AGENTS_PERSONA)"))
     tasks = list_inbox(ws, persona)
@@ -406,6 +406,9 @@ def cmd_ask(args: argparse.Namespace) -> int:
 
 
 def cmd_handoff(args: argparse.Namespace) -> int:
+    args.to = args.to or args.to_flag
+    if not str(args.to or "").strip():
+        raise SystemExit(_err("handoff needs a target persona"))
     _hop_guard()
     if args.wake:
         _bind_before_spawn()
@@ -544,6 +547,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ib = sub.add_parser("inbox")
     ib.add_argument("persona", nargs="?", default="")
+    ib.add_argument("--persona", dest="persona_flag", default="")
     ib.add_argument("--status", default="")
     ib.set_defaults(fn=cmd_inbox)
 
@@ -562,7 +566,9 @@ def main(argv: list[str] | None = None) -> int:
     ak.set_defaults(fn=cmd_ask)
 
     hd = sub.add_parser("handoff")
-    hd.add_argument("--to", required=True)
+    # Tool calls pass required fields by position, older callers use --to.
+    hd.add_argument("to", nargs="?", default="")
+    hd.add_argument("--to", dest="to_flag", default="")
     hd.add_argument("--task-id", dest="task_id", default="")
     hd.add_argument("--title", default="")
     hd.add_argument("--note", default="")

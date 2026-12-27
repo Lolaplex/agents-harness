@@ -469,6 +469,11 @@ def spawn(
     task = task.strip()
     if not task:
         raise DelegateError("spawn requires --task", code=2)
+    if not provider:
+        # A model id belongs to its provider: inherit both or keep the pick.
+        provider = os.environ.get("AGENTS_TURN_PROVIDER", "").strip()
+        model = model or os.environ.get("AGENTS_TURN_MODEL", "").strip()
+    reasoning = os.environ.get("AGENTS_TURN_REASONING", "").strip()
     _recompute_ledger()
     depth = _depth()
     max_depth = _max_depth()
@@ -512,6 +517,7 @@ def spawn(
         "depth": depth + 1,
         "provider": provider,
         "model": model,
+        "reasoning": reasoning,
         "persona": persona,
         "workdir": workdir,
         "workspace_id": (workspace_id or "").strip(),
@@ -575,6 +581,8 @@ def _run_supervisor(dlg_id: str) -> int:
         argv.append(f"--provider={meta['provider']}")
     if meta.get("model"):
         argv.append(f"--model={meta['model']}")
+    if meta.get("reasoning"):
+        argv.append(f"--reasoning={meta['reasoning']}")
     if meta.get("persona"):
         argv.append(f"--persona={meta['persona']}")
     parent_uid = str(meta.get("parent_user_id") or "")

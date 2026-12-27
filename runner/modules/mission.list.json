@@ -5,7 +5,7 @@
   "cadence": "on_request",
   "verb": "python -m runner.mission_tool",
   "command_pin": "list",
-  "rests_on": "agents-store mission lane; exit 0 = missions listed",
+  "rests_on": "topics (Thema, Themen) in the app; agents-store mission lane; exit 0 = missions listed",
   "expected_exit": 0,
   "mutates": false,
   "timeout_sec": 20,

@@ -1,5 +1,6 @@
 """C200: personas load from <ws>/personas/<id> first, package as fallback."""
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,24 @@ class PersonaLoading(unittest.TestCase):
         d.mkdir(parents=True, exist_ok=True)
         (d / "persona.json").write_text(
             json.dumps({"id": pid, "system_append": text}), encoding="utf-8")
+
+    def _store(self, rows):
+        conn = sqlite3.connect(self.ws.store_db)
+        try:
+            conn.execute("CREATE TABLE v_current (e TEXT, a TEXT, v TEXT)")
+            conn.executemany("INSERT INTO v_current (e, a, v) VALUES (?, ?, ?)", rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _sync_persona(self, pid, *, name="", role="", prompt="", doc=None):
+        rows = []
+        if doc is not None:
+            rows.append((f"persona:{pid}", "persona:json", json.dumps(doc)))
+        for attr, value in (("name", name), ("role", role), ("prompt", prompt)):
+            if value:
+                rows.append((f"persona:{pid}", f"persona:{attr}", value))
+        return rows
 
     def test_workspace_persona_beats_package_default(self):
         self._persona("default", "WS-RULE")
@@ -85,6 +104,79 @@ class PersonaLoading(unittest.TestCase):
         row = personas._load_file(
             personas.PERSONAS_DIR / "default.json", "default")
         self.assertIn("allowed_kinds", row)
+
+    def test_synced_only_persona_lists_loads_and_appends_prompt(self):
+        self._store(self._sync_persona(
+            "researcher",
+            name="Researcher",
+            role="specialist",
+            prompt="SYNCED-PROMPT",
+            doc={
+                "id": "forged",
+                "name": "doc-name",
+                "system_append": "DOC-PROMPT",
+                "allowed_kinds": ["mcp"],
+                "caps_ref": "all",
+                "injected": True,
+            },
+        ))
+        row = personas.load_persona("researcher", workspace=self.ws)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["source"], "synced")
+        self.assertEqual(row["id"], "researcher")
+        self.assertEqual(row["name"], "Researcher")
+        self.assertEqual(row["role"], "specialist")
+        self.assertEqual(row["system_append"], "SYNCED-PROMPT")
+        self.assertNotIn("allowed_kinds", row)
+        self.assertNotIn("caps_ref", row)
+        self.assertNotIn("injected", row)
+        self.assertEqual(
+            personas.load_persona("researcher", workspace=self.ws), row)
+        self.assertEqual(
+            personas.load_persona("Researcher", workspace=self.ws), row)
+        ids = {r["id"] for r in personas.list_personas(self.ws)}
+        self.assertIn("researcher", ids)
+        out = personas.persona_system_append(
+            "researcher", base="B", workspace=self.ws)
+        self.assertIn("SYNCED-PROMPT", out)
+        self.assertNotIn("DOC-PROMPT", out)
+
+    def test_synced_deleted_and_archived_hide_leftover_disk_manifest(self):
+        self._persona("dead", "DEAD-DISK")
+        self._persona("archived", "ARCHIVED-DISK")
+        self._store([
+            ("persona:dead", "persona:deleted", "true"),
+            ("persona:archived", "persona:archived", "true"),
+        ])
+        ids = {r["id"] for r in personas.list_personas(self.ws)}
+        self.assertNotIn("dead", ids)
+        self.assertNotIn("archived", ids)
+        self.assertIsNone(personas.load_persona("dead", workspace=self.ws))
+        self.assertIsNone(personas.load_persona("archived", workspace=self.ws))
+
+    def test_disk_manifest_wins_over_synced_row(self):
+        self._persona("researcher", "DISK-PROMPT")
+        self._store(self._sync_persona(
+            "researcher", name="Synced Name", role="specialist", prompt="SYNCED-PROMPT"))
+        row = personas.load_persona("researcher", workspace=self.ws)
+        self.assertEqual(row["source"], "workspace")
+        self.assertEqual(row["system_append"], "DISK-PROMPT")
+
+    def test_missing_store_db_is_ignored(self):
+        self.assertFalse(self.ws.store_db.is_file())
+        row = personas.load_persona("default", workspace=self.ws)
+        self.assertEqual(row["source"], "workspace")
+
+    def test_invalid_synced_persona_ids_are_ignored(self):
+        self._store([
+            ("persona:../evil", "persona:name", "Evil"),
+            ("persona:bad/name", "persona:name", "Bad"),
+            ("persona:bad\\name", "persona:name", "Bad"),
+        ])
+        ids = {r["id"] for r in personas.list_personas(self.ws)}
+        self.assertNotIn("../evil", ids)
+        self.assertNotIn("bad/name", ids)
+        self.assertNotIn("bad\\name", ids)
 
 
 if __name__ == "__main__":
