@@ -63,6 +63,31 @@ class TestExternalAgents(unittest.TestCase):
         with patch.dict(os.environ, {"AGENTS_ORCHESTRATOR_MODE": "0"}):
             self.assertEqual(orchestrator.external_note("checker"), "")
 
+    def test_child_turn_of_an_external_agent_goes_through_the_relay(self):
+        from runner import delegate
+
+        started = []
+
+        def run(argv, **_kwargs):
+            started.append(argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        kinds = {"acp.devin": "acp-agent", "openrouter": "openai"}
+        for provider in kinds:
+            with tempfile.TemporaryDirectory() as root, \
+                    patch.object(delegate, "_dir", return_value=Path(root)), \
+                    patch.object(delegate, "_recompute_ledger"), \
+                    patch("runner.providers.find_provider", side_effect=lambda name: {"kind": kinds[name]}), \
+                    patch.object(delegate.subprocess, "run", side_effect=run):
+                (Path(root) / "meta.json").write_text(json.dumps(
+                    {"session": "ses", "task": "Which one?", "provider": provider, "persona": "researcher"}))
+                self.assertEqual(delegate._run_supervisor("dlg_1"), 0)
+        external, built_in = started
+        self.assertEqual(external[1:4], ["-m", "agents_relay", "acp-run"])
+        self.assertIn("--persona=researcher", external)
+        self.assertNotIn("--detached-session", external)
+        self.assertEqual(built_in[1:3], ["-m", "runner.loop"])
+
 
 if __name__ == "__main__":
     unittest.main()
