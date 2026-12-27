@@ -57,5 +57,8 @@
       "job_id",
       "text"
     ]
-  }
+  },
+  "extra_allow": [
+    "AGENTS_JOB_CMD"
+  ]
 }

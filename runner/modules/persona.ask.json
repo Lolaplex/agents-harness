@@ -11,7 +11,10 @@
   "as_tool": true,
   "extra_allow": [
     "AGENTS_SESSION_BIND_CMD",
-    "AGENTS_PARENT_SESSION"
+    "AGENTS_PARENT_SESSION",
+    "AGENTS_JOB_TASK_ID",
+    "AGENTS_JOB_MAX_ASKS",
+    "AGENTS_ORCHESTRATOR_MODE"
   ],
   "parameters": {
     "type": "object",

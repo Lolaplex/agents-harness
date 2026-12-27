@@ -253,12 +253,20 @@ def _write_patterns(path: Path, patterns: list[str]) -> bool:
     return True
 
 
+# Every brief and question is different, so remembering one exact call would ask
+# again each time. What the started turn does itself is still approved one by one.
+_REMEMBER_WHOLE_TOOL = {"specialist.delegate", "job.dispatch", "persona.ask"}
+
+
 def remember(tool: str, args: Any, pattern: str = "", *, workspace: Any = None) -> str | None:
-    """Persist ``pattern`` (default: the exact signature). Returns it, or None."""
+    """Persist ``pattern`` (default: the exact signature, for hand-out tools the
+    whole tool). Returns it, or None."""
     path = store_path(workspace)
     if path is None:
         return None
-    pat = (pattern or "").strip() or _canonical(tool, args)
+    pat = (pattern or "").strip()
+    if not pat:
+        pat = f"{tool} *" if tool in _REMEMBER_WHOLE_TOOL else _canonical(tool, args)
     patterns = _read_patterns(path)
     if pat not in patterns:
         patterns.append(pat)

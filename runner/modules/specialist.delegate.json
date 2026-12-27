@@ -17,7 +17,7 @@
   ],
   "commands": {
     "delegate": {
-      "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background] [--mission-id ID] [--title TITLE]",
+      "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background] [--mission-id ID] [--title TITLE] [--provider NAME] [--model ID] [--reasoning LEVEL] [--continue-task TASK_ID]",
       "side_effects": "mutating",
       "parameters": {
         "type": "object",
@@ -48,6 +48,29 @@
           "title": {
             "type": "string",
             "description": "Short human-visible job title"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider for this job. Leave out to inherit."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."
+          },
+          "reasoning": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "description": "Thinking effort for this job. Leave out to inherit."
+          },
+          "continue_task": {
+            "type": "string",
+            "description": "Task id of an earlier job of this specialist. It continues with its memory; task_brief is the next instruction."
           }
         },
         "required": [
@@ -86,6 +109,29 @@
       "title": {
         "type": "string",
         "description": "Short human-visible job title"
+      },
+      "provider": {
+        "type": "string",
+        "description": "Provider for this job. Leave out to inherit."
+      },
+      "model": {
+        "type": "string",
+        "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."
+      },
+      "reasoning": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "description": "Thinking effort for this job. Leave out to inherit."
+      },
+      "continue_task": {
+        "type": "string",
+        "description": "Task id of an earlier job of this specialist. It continues with its memory; task_brief is the next instruction."
       }
     },
     "required": [

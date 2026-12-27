@@ -12,7 +12,7 @@
   "as_tool": true,
   "commands": {
     "configure": {
-      "usage": "configure SLUG [--role-prompt TEXT] [--name NAME] [--accepts-messages] [--workspace-id WS]",
+      "usage": "configure SLUG [--role-prompt TEXT] [--name NAME] [--accepts-messages] [--provider NAME] [--model ID] [--workspace-id WS]",
       "side_effects": "mutating",
       "parameters": {
         "type": "object",
@@ -32,6 +32,14 @@
           "accepts_messages": {
             "type": "boolean",
             "description": "Set accepts_messages true"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider for this job. Leave out to inherit."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."
           },
           "workspace_id": {
             "type": "string",
@@ -62,6 +70,14 @@
       "accepts_messages": {
         "type": "boolean",
         "description": "Set accepts_messages true"
+      },
+      "provider": {
+        "type": "string",
+        "description": "Provider for this job. Leave out to inherit."
+      },
+      "model": {
+        "type": "string",
+        "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."
       },
       "workspace_id": {
         "type": "string",

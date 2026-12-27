@@ -363,10 +363,35 @@ def cmd_send(args: argparse.Namespace) -> int:
 def cmd_ask(args: argparse.Namespace) -> int:
     _hop_guard()
     _self_guard(args.to)
+    ws = _ws()
     _bind_before_spawn()
     from agents_workspace.inbox import create_task, reply_task
 
-    ws = _ws()
+    job_task_id = os.environ.get("AGENTS_JOB_TASK_ID", "").strip()
+    asks_file = None
+    if job_task_id:
+        import re
+        from datetime import datetime, timezone
+
+        try:
+            max_asks = int(os.environ.get("AGENTS_JOB_MAX_ASKS") or "3")
+        except ValueError:
+            raise SystemExit(_err("AGENTS_JOB_MAX_ASKS must be an integer"))
+        safe_task_id = re.sub(r"[^A-Za-z0-9_.-]", "_", job_task_id)
+        asks_file = ws.dir / "run" / "asks" / safe_task_id
+        try:
+            used = (
+                len(asks_file.read_text(encoding="utf-8").splitlines())
+                if asks_file.is_file()
+                else 0
+            )
+        except OSError as exc:
+            raise SystemExit(_err(f"cannot count job asks: {exc}"))
+        if used >= max_asks:
+            raise SystemExit(
+                _err(f"this job has used its {max_asks} questions; "
+                     "finish with what you know or report what is missing")
+            )
     task = create_task(
         ws,
         args.to,
@@ -377,6 +402,14 @@ def cmd_ask(args: argparse.Namespace) -> int:
         hop=_hop(),
         max_hops=_max_hops(),
     )
+    if asks_file is not None:
+        try:
+            asks_file.parent.mkdir(parents=True, exist_ok=True)
+            with asks_file.open("a", encoding="utf-8") as fh:
+                fh.write(datetime.now(timezone.utc).isoformat() + "\n")
+        except OSError as exc:
+            raise SystemExit(_err(f"cannot count job asks: {exc}"))
+        os.environ["AGENTS_PERSONA_MAX_HOPS"] = "1"
     dlg_id = _spawn_persona_turn(args.to, args.prompt, task["id"], task["thread_id"])
     state = delegate.result(dlg_id, timeout_sec=args.timeout, tail=50)
     reply = (state.get("stdout") or "").split(_LOOP_TRAILER, 1)[0].strip()

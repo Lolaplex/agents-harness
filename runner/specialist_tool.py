@@ -32,6 +32,7 @@ import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from . import delegate
@@ -70,6 +71,31 @@ def _is_shared(ws) -> bool:
         return True
 
 
+def _first_nonempty_line(text: Any) -> str:
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
+def _summary(system_append: Any = "", role_description: Any = "") -> str:
+    return (_first_nonempty_line(system_append) or _first_nonempty_line(role_description))[:160]
+
+
+def _workspace_manifest(ws, persona_id: Any) -> dict[str, Any]:
+    """Raw workspace manifest, including fields list_personas allowlists away."""
+    pid = str(persona_id or "").strip()
+    if not pid or "/" in pid or "\\" in pid or ".." in pid:
+        return {}
+    try:
+        path = Path(ws.personas) / pid / "persona.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _specialist_rows(ws) -> list[dict[str, Any]]:
     rows = []
     for row in list_personas(ws):
@@ -78,12 +104,24 @@ def _specialist_rows(ws) -> list[dict[str, Any]]:
         # missing role predates the marker and still counts.
         if role not in ("", "specialist"):
             continue
+        raw = _workspace_manifest(ws, row.get("id")) if row.get("source") == "workspace" else {}
+        system_append = row.get("system_append")
+        if system_append in (None, ""):
+            system_append = raw.get("system_append")
+        role_description = row.get("role_description")
+        if role_description in (None, ""):
+            role_description = raw.get("role_description")
+        provider = row.get("provider", raw.get("provider", ""))
+        model = row.get("model", raw.get("model", ""))
         rows.append(
             {
                 "id": row.get("id"),
                 "name": row.get("name") or row.get("id"),
                 "role": role or "specialist",
-                "role_description": row.get("role_description") or "",
+                "role_description": str(role_description or ""),
+                "summary": _summary(system_append, role_description),
+                "provider": str(provider or ""),
+                "model": str(model or ""),
                 "accepts_messages": row.get("accepts_messages", True),
                 "source": row.get("source") or "",
             }
@@ -139,6 +177,10 @@ def _dispatch_external(
     *,
     mission_id: str = "",
     title: str = "",
+    provider: str = "",
+    model: str = "",
+    reasoning: str = "",
+    continue_task: str = "",
 ) -> int:
     """Replacement dispatcher contract: run the configured command with
     ``argv + [specialist, brief]`` (plus optional mission/job metadata and
@@ -154,6 +196,14 @@ def _dispatch_external(
         argv += ["--mission-id", mission_id]
     if title:
         argv += ["--title", title]
+    if provider:
+        argv += ["--provider", provider]
+    if model:
+        argv += ["--model", model]
+    if reasoning:
+        argv += ["--reasoning", reasoning]
+    if continue_task:
+        argv += ["--continue-task", continue_task]
     if workspace_id:
         argv += ["--workspace-id", workspace_id]
     try:
@@ -205,6 +255,10 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     workspace_id = (args.workspace_id or "").strip()
     mission_id = str(getattr(args, "mission_id", "") or "").strip()
     title = str(getattr(args, "title", "") or "").strip()
+    provider = str(getattr(args, "provider", "") or "").strip()
+    model = str(getattr(args, "model", "") or "").strip()
+    reasoning = str(getattr(args, "reasoning", "") or "").strip().lower()
+    continue_task = str(getattr(args, "continue_task", "") or "").strip()
     if mission_id:
         try:
             from .mission_tool import require_mission
@@ -221,7 +275,13 @@ def cmd_delegate(args: argparse.Namespace) -> int:
             workspace_id,
             mission_id=mission_id,
             title=title,
+            provider=provider,
+            model=model,
+            reasoning=reasoning,
+            continue_task=continue_task,
         )
+    if continue_task:
+        raise SystemExit(_err("--continue-task needs the klanker dispatcher"))
     extra_env: dict[str, str] = {"AGENTS_ORCHESTRATOR_MODE": "0"}
     if mission_id:
         extra_env["AGENTS_MISSION_ID"] = mission_id
@@ -235,11 +295,14 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     try:
         spawned = delegate.spawn(
             brief,
+            provider=provider,
+            model=model,
             persona=str(row.get("id") or specialist),
             workspace_id=(args.workspace_id or "").strip(),
             extra_env=extra_env,
             mission_id=mission_id,
             title=title,
+            reasoning=reasoning,
         )
     except delegate.DelegateError as exc:
         raise SystemExit(_err(str(exc)))
@@ -287,6 +350,29 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     if existing is not None and str(existing.get("source") or "") == "package":
         raise SystemExit(_err(f"slug {slug!r} collides with a package persona"))
     persona_dir = ws.personas / slug
+    if existing is not None:
+        existing_role = str(existing.get("role") or "").strip()
+        if existing_role not in ("", "specialist"):
+            raise SystemExit(_err(f"slug {slug!r} collides with a non-specialist persona"))
+        return _out(
+            {
+                "ok": True,
+                "specialist": slug,
+                "created": False,
+                "reused": True,
+                "workspace": str(ws.id or ""),
+                "persona_dir": str(persona_dir),
+                "summary": _summary(
+                    existing.get("system_append")
+                    or _workspace_manifest(ws, slug).get("system_append"),
+                    existing.get("role_description")
+                    or _workspace_manifest(ws, slug).get("role_description"),
+                ),
+                "note": "this specialist already exists; use it, or change it with specialist.configure",
+            }
+        )
+    provider = str(getattr(args, "provider", "") or "").strip()
+    model = str(getattr(args, "model", "") or "").strip()
     try:
         persona_dir.mkdir(parents=True, exist_ok=True)
         manifest = {
@@ -297,6 +383,10 @@ def cmd_spawn(args: argparse.Namespace) -> int:
             "system_append": role_prompt,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+        if provider:
+            manifest["provider"] = provider
+        if model:
+            manifest["model"] = model
         (persona_dir / "persona.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
@@ -308,7 +398,8 @@ def cmd_spawn(args: argparse.Namespace) -> int:
             "specialist": slug,
             "workspace": str(ws.id or ""),
             "persona_dir": str(persona_dir),
-            "created": existing is None,
+            "created": True,
+            "reused": False,
         }
     )
 
@@ -351,8 +442,19 @@ def cmd_configure(args: argparse.Namespace) -> int:
     if getattr(args, "accepts_messages", False):
         data["accepts_messages"] = True
         changed.append("accepts_messages")
+    for key in ("provider", "model"):
+        value = getattr(args, key, None)
+        if value is None:
+            continue
+        value = str(value).strip()
+        if value == "inherit":
+            data.pop(key, None)
+            changed.append(key)
+        elif value:
+            data[key] = value
+            changed.append(key)
     if not changed:
-        raise SystemExit(_err("configure needs role_prompt, name, or accepts_messages"))
+        raise SystemExit(_err("configure needs role_prompt, name, accepts_messages, provider, or model"))
     try:
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except OSError as exc:
@@ -383,7 +485,7 @@ _HELP_JSON = {
             },
         },
         "delegate": {
-            "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background] [--mission-id ID] [--title TITLE]",
+            "usage": "delegate SPECIALIST TASK_BRIEF [--workspace-id WS] [--mode background] [--mission-id ID] [--title TITLE] [--provider NAME] [--model ID] [--reasoning LEVEL] [--continue-task TASK_ID]",
             "side_effects": "mutating",
             "parameters": {
                 "type": "object",
@@ -394,25 +496,38 @@ _HELP_JSON = {
                     "mode": {"type": "string", "enum": ["background"]},
                     "mission_id": {"type": "string"},
                     "title": {"type": "string"},
+                    "provider": {"type": "string", "description": "Provider for this job. Leave out to inherit."},
+                    "model": {"type": "string", "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."},
+                    "reasoning": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "xhigh", "max"],
+                        "description": "Thinking effort for this job. Leave out to inherit.",
+                    },
+                    "continue_task": {
+                        "type": "string",
+                        "description": "Task id of an earlier job of this specialist. It continues with its memory; task_brief is the next instruction.",
+                    },
                 },
                 "required": ["specialist", "task_brief"],
             },
         },
         "spawn": {
-            "usage": "spawn SLUG ROLE_PROMPT [--workspace-id WS]",
+            "usage": "spawn SLUG ROLE_PROMPT [--provider NAME] [--model ID] [--workspace-id WS]",
             "side_effects": "mutating",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "slug": {"type": "string"},
                     "role_prompt": {"type": "string"},
+                    "provider": {"type": "string", "description": "Provider for this job. Leave out to inherit."},
+                    "model": {"type": "string", "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."},
                     "workspace_id": {"type": "string"},
                 },
                 "required": ["slug", "role_prompt"],
             },
         },
         "configure": {
-            "usage": "configure SLUG [--role-prompt TEXT] [--name NAME] [--accepts-messages] [--workspace-id WS]",
+            "usage": "configure SLUG [--role-prompt TEXT] [--name NAME] [--accepts-messages] [--provider NAME] [--model ID] [--workspace-id WS]",
             "side_effects": "mutating",
             "parameters": {
                 "type": "object",
@@ -421,6 +536,8 @@ _HELP_JSON = {
                     "role_prompt": {"type": "string"},
                     "name": {"type": "string"},
                     "accepts_messages": {"type": "boolean"},
+                    "provider": {"type": "string", "description": "Provider for this job. Leave out to inherit."},
+                    "model": {"type": "string", "description": "Model for this job. Pick the cheapest that can do it. Leave out to inherit."},
                     "workspace_id": {"type": "string"},
                 },
                 "required": ["slug"],
@@ -447,11 +564,17 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("--mode", default="background")
     dl.add_argument("--mission-id", dest="mission_id", default="")
     dl.add_argument("--title", default="")
+    dl.add_argument("--provider", default="")
+    dl.add_argument("--model", default="")
+    dl.add_argument("--reasoning", default="", choices=["", "low", "medium", "high", "xhigh", "max"])
+    dl.add_argument("--continue-task", dest="continue_task", default="")
     dl.set_defaults(fn=cmd_delegate)
 
     sp = sub.add_parser("spawn")
     sp.add_argument("slug")
     sp.add_argument("role_prompt")
+    sp.add_argument("--provider", default="")
+    sp.add_argument("--model", default="")
     sp.add_argument("--workspace-id", dest="workspace_id", default="")
     sp.set_defaults(fn=cmd_spawn)
 
@@ -460,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
     cf.add_argument("--role-prompt", dest="role_prompt", default=None)
     cf.add_argument("--name", default="")
     cf.add_argument("--accepts-messages", action="store_true")
+    cf.add_argument("--provider", default=None)
+    cf.add_argument("--model", default=None)
     cf.add_argument("--workspace-id", dest="workspace_id", default="")
     cf.set_defaults(fn=cmd_configure)
 

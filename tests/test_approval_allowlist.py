@@ -63,6 +63,11 @@ class TestAllowlist(unittest.TestCase):
         except OSError:
             return 0
 
+    def test_remembering_a_hand_out_covers_every_brief(self) -> None:
+        al.remember("specialist.delegate", {"specialist": "helper", "task_brief": "one"})
+        self.assertTrue(al.is_allowed("specialist.delegate", {"specialist": "reviewer", "task_brief": "two"}))
+        self.assertFalse(al.is_allowed("specialist.spawn", {"slug": "helper"}))
+
     def test_remember_persists_and_skips(self) -> None:
         mod = {"name": "mcp.terminal", "mutates": True}
         args = {"argv": ["git", "status"]}

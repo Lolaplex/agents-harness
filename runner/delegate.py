@@ -410,7 +410,9 @@ def _spawn_env(
     # A delegate is an execution worker even when its parent was the
     # interactive orchestrator. The boundary is explicitly reset here rather
     # than inherited, and each job gets its own steering JSONL control file.
-    env["AGENTS_ORCHESTRATOR_MODE"] = "0"
+    # A colleague asked from inside a job stays a worker: no work is handed on.
+    env["AGENTS_ORCHESTRATOR_MODE"] = (
+        "worker" if os.environ.get("AGENTS_ORCHESTRATOR_MODE", "").strip().lower() == "worker" else "0")
     env["AGENTS_STEER_FILE"] = str(_root() / dlg_id / "steer.jsonl")
     if ws is not None and callable(getattr(ws, "is_shared", None)):
         try:
@@ -459,6 +461,7 @@ def spawn(
     *,
     provider: str = "",
     model: str = "",
+    reasoning: str = "",
     persona: str = "",
     workdir: str = "",
     workspace_id: str = "",
@@ -473,7 +476,7 @@ def spawn(
         # A model id belongs to its provider: inherit both or keep the pick.
         provider = os.environ.get("AGENTS_TURN_PROVIDER", "").strip()
         model = model or os.environ.get("AGENTS_TURN_MODEL", "").strip()
-    reasoning = os.environ.get("AGENTS_TURN_REASONING", "").strip()
+    reasoning = reasoning or os.environ.get("AGENTS_TURN_REASONING", "").strip()
     _recompute_ledger()
     depth = _depth()
     max_depth = _max_depth()

@@ -1,18 +1,19 @@
 {
   "name": "job.dispatch",
+  "description": "Dispatch a background job. Results arrive by themselves; do not poll.",
   "kind": "mcp",
   "when": "on_request",
   "cadence": "on_request",
   "verb": "python -m runner.job_tool",
   "command_pin": "dispatch",
-  "rests_on": "runner.delegate background job engine; exit 0 = job dispatched",
+  "rests_on": "runner.delegate background job engine or AGENTS_SPECIALIST_DISPATCH_CMD; exit 0 = job dispatched. Results arrive by themselves; do not poll.",
   "expected_exit": 0,
   "mutates": true,
   "timeout_sec": 60,
   "as_tool": true,
   "commands": {
     "dispatch": {
-      "usage": "dispatch TASK [--specialist ID] [--mission-id ID] [--title TITLE] [--workspace-id WS] [--provider NAME] [--model ID] [--workdir DIR]",
+      "usage": "dispatch TASK [--specialist ID] [--mission-id ID] [--title TITLE] [--workspace-id WS] [--provider NAME] [--model ID] [--workdir DIR] [--reasoning LEVEL]",
       "side_effects": "mutating",
       "parameters": {
         "type": "object",
@@ -23,7 +24,7 @@
           },
           "specialist": {
             "type": "string",
-            "description": "Optional specialist persona id"
+            "description": "Specialist id. Leave out for one-off work."
           },
           "mission_id": {
             "type": "string",
@@ -48,6 +49,17 @@
           "workspace_id": {
             "type": "string",
             "description": "Target workspace id. Defaults to the current workspace."
+          },
+          "reasoning": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "description": "Reasoning effort for the job turn"
           }
         },
         "required": [
@@ -65,7 +77,7 @@
       },
       "specialist": {
         "type": "string",
-        "description": "Optional specialist persona id"
+        "description": "Specialist id. Leave out for one-off work."
       },
       "mission_id": {
         "type": "string",
@@ -90,6 +102,17 @@
       "workspace_id": {
         "type": "string",
         "description": "Target workspace id. Defaults to the current workspace."
+      },
+      "reasoning": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "description": "Reasoning effort for the job turn"
       }
     },
     "required": [
@@ -98,6 +121,7 @@
   },
   "extra_allow": [
     "AGENTS_SESSION_BIND_CMD",
-    "AGENTS_PARENT_SESSION"
+    "AGENTS_PARENT_SESSION",
+    "AGENTS_SPECIALIST_DISPATCH_CMD"
   ]
 }
