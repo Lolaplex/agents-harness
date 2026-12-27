@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 from agents_workspace import Workspace, allowed_roots
 
 from .redact import redact_tool_output
+from .shell_git import refuse_terminal_git
 
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -534,7 +535,11 @@ def execute_job(
 
     try:
         cmd = verb_to_argv(verb, extra_argv)
-        refusal = workspace_error or refuse_workspace(cwd, job_root)
+        refusal = (
+            workspace_error
+            or refuse_workspace(cwd, job_root)
+            or refuse_terminal_git(cmd, cwd, job_env, job_workspace)
+        )
         if refusal:
             status = "ERROR"
             exit_code = 1

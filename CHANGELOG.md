@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The git guards also apply to commands typed into the terminal tool (`shell_git.py`): force pushes, pushes to and deletes of protected branches and foreign commit authors are refused with the message of the git tool, also inside `sh -c`.
 - External agents (ACP) can lead and work in klanker (`mcp_server.py`, `orchestrator.py`): a lead gets `specialist_list`, `specialist_delegate` and `specialist_spawn` as tools, and `external_note` carries the rules and the role text they never saw before, so they no longer hide work in their own sub-agents.
 - Lead and worker turns (`AGENTS_ORCHESTRATOR_MODE=lead|worker`): a lead keeps all its tools and learns how to hand out work, check results and send the same specialist into another round; a worker does its own brief and is refused, visibly, when it tries to hand work on. `1` keeps the strict tool split.
 - Jobs carry their own model: `specialist.delegate` and `job.dispatch` take `provider`, `model` and `reasoning`, `specialist.delegate` takes `continue_task` for the next round with memory, `specialist.spawn` and `specialist.configure` store a default model. `specialist.list` shows what each specialist is for, and spawning an existing one returns it instead of failing.
