@@ -20,7 +20,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 ARTIFACT_MARKER = "__AGENTS_ARTIFACT__ "
 ARTIFACT_ID_RE = re.compile(r"^art_[0-9a-f]{16}$")
@@ -520,6 +520,63 @@ def _store_bytes(
         artifacts[artifact_id] = ref
         _write_index(ws, index)
         return dict(ref)
+
+
+def store_upload(
+    chunks: Iterable[bytes],
+    *,
+    ws: Any,
+    name: str = "",
+    mime: str = "",
+    session: str = "",
+) -> dict[str, Any]:
+    """Store a file a person sent, in pieces, and index it as an upload.
+
+    The size cap guards against files a tool claims; a person's own file has
+    none, so the bytes never sit in memory as a whole. If ``chunks`` raises,
+    nothing is kept.
+    """
+    clean_name = _safe_name(name, "file")
+    files_dir = artifact_files_dir(ws)
+    files_dir.mkdir(parents=True, exist_ok=True)
+    tmp = files_dir / f".upload-{os.getpid()}-{secrets.token_hex(8)}.tmp"
+    digest = hashlib.sha256()
+    head = b""
+    size = 0
+    try:
+        with open(tmp, "xb") as fh:
+            for chunk in chunks:
+                if len(head) < 16:
+                    head += chunk[:16]
+                digest.update(chunk)
+                size += len(chunk)
+                fh.write(chunk)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if not size:
+            raise ArtifactError("file is empty")
+        normalized = normalize_mime(head, name=clean_name, mime=mime)
+        with _locked_artifact_index(ws):
+            index = _read_index(ws)
+            artifact_id = _new_artifact_id(index["artifacts"], files_dir)
+            stored = files_dir / f"{artifact_id}{_safe_ext(clean_name, normalized)}"
+            ref = _artifact_ref(
+                ws,
+                artifact_id,
+                stored,
+                name=clean_name,
+                mime=normalized,
+                size=size,
+                sha256=digest.hexdigest(),
+                module="upload",
+                session=session,
+            )
+            os.replace(tmp, stored)
+            index["artifacts"][artifact_id] = ref
+            _write_index(ws, index)
+            return dict(ref)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def register_artifact_bytes(
