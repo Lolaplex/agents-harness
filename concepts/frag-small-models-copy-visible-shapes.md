@@ -1,7 +1,7 @@
 ---
 type: belief
 id: frag-small-models-copy-visible-shapes
-provenance: agents-bench tau2race — pinned type-faithful schema examples flipped nested-op calls from invented names to byte-exact golden actions
+provenance: lolaplex-bench tau2race — pinned type-faithful schema examples flipped nested-op calls from invented names to byte-exact golden actions
 ts: 2026-11-25
 ---
 
