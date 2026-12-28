@@ -12,7 +12,7 @@
   "as_tool": true,
   "commands": {
     "run": {
-      "usage": "run -- <argv...>",
+      "usage": "run [--cwd DIR] -- <argv...>",
       "side_effects": "mutating",
       "parameters": {
         "type": "object",
@@ -31,6 +31,11 @@
           "cmd": {
             "type": "string",
             "description": "Alias for command"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Directory to run in, inside the workspace. Use this instead of a shell with cd",
+            "default": "."
           }
         },
         "required": [
@@ -56,6 +61,11 @@
       "cmd": {
         "type": "string",
         "description": "Alias for command"
+      },
+      "cwd": {
+        "type": "string",
+        "description": "Directory to run in, inside the workspace. Use this instead of a shell with cd",
+        "default": "."
       }
     },
     "required": [

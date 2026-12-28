@@ -320,6 +320,11 @@ def _terminal_run_argv(raw_cmd: Any) -> list[str]:
     return ["run", "--"] + cmd_list if cmd_list else []
 
 
+def _in_folder(argv: list[str], arguments: dict[str, Any]) -> list[str]:
+    folder = str(arguments.get("cwd") or "").strip()
+    return [argv[0], "--cwd", folder, *argv[1:]] if folder and argv else argv
+
+
 def _arguments_to_argv(mod: dict[str, Any], arguments: Any) -> list[str]:
     if arguments is None or arguments == "" or arguments == []:
         return []
@@ -344,7 +349,7 @@ def _arguments_to_argv(mod: dict[str, Any], arguments: Any) -> list[str]:
     if name == "mcp.terminal.run" and "argv" not in arguments:
         raw_exact = arguments.get("command") or arguments.get("cmd") or ""
         if raw_exact:
-            return _terminal_run_argv(raw_exact)
+            return _in_folder(_terminal_run_argv(raw_exact), arguments)
 
     built = declared_argv(mod, arguments)
     if built is not None:
@@ -352,7 +357,7 @@ def _arguments_to_argv(mod: dict[str, Any], arguments: Any) -> list[str]:
 
     if name == "mcp.terminal":
         raw_cmd = arguments.get("argv") or arguments.get("command") or arguments.get("cmd") or []
-        return _terminal_run_argv(raw_cmd)
+        return _in_folder(_terminal_run_argv(raw_cmd), arguments)
     if name == "mcp.memory.add":
         if "argv" in arguments and isinstance(arguments["argv"], list):
             arg_list = [str(a) for a in arguments["argv"]]

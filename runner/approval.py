@@ -39,7 +39,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .helpjson import READ_ONLY, call_effects, classify_spec
+from .helpjson import READ_ONLY, call_effects, classify_spec, split_run
 
 
 def approval_command() -> str:
@@ -266,6 +266,10 @@ def _raw_argv_exact(value: Any) -> list[str]:
     return _raw_argv_tokens(value)
 
 
+def _named_cwd(args: Any) -> str:
+    return str(args.get("cwd") or "") if isinstance(args, dict) else ""
+
+
 def _extract_terminal_op(tool: str, args: Any) -> tuple[str, dict[str, Any]]:
     if not tool.startswith("mcp.terminal"):
         return "", {}
@@ -356,12 +360,9 @@ def _extract_terminal_op(tool: str, args: Any) -> tuple[str, dict[str, Any]]:
             path = pos[0]
         return "edit", {"path": path, "old": old, "new": new, "replace_all": replace_all}
     if op in ("run", "bg"):
-        while rest and rest[0] in ("--pty", "--json", "--"):
-            flag = rest.pop(0)
-            if flag == "--":
-                break
+        folder, rest = split_run(rest)
         if rest:
-            return "command", {"argv": rest}
+            return "command", {"argv": rest, "cwd": folder or _named_cwd(inner)}
         return "", {}
     return "command", {"argv": tokens}
 
@@ -385,7 +386,7 @@ def _build_preview(tool: str, args: Any, *, workspace: Any = None) -> dict[str, 
             return {
                 "kind": "command",
                 "argv": argv,
-                "cwd": str(workdir),
+                "cwd": str(workdir / str(info.get("cwd") or "")),
                 "risk": _classify_command_risk(argv),
             }
         raw_path = str(info.get("path") or "")
