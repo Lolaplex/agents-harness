@@ -17,6 +17,7 @@ import re
 import sys
 import time
 import uuid
+from dataclasses import replace
 from typing import Any, Callable
 
 from .attachments import render_user_content, vision_enabled
@@ -1561,7 +1562,45 @@ def _reasoning_extra(level: str) -> dict[str, Any]:
     return {}
 
 
+_CUT_OFF_NOTICE = (
+    "Your last message reached the output limit and was cut off there. Tool calls in it did not run. "
+    "Text: go on exactly where it stopped, without repeating. "
+    "Files: write them in several smaller calls."
+)
+_CUT_OFF_MAX = 3
+
+
 def _complete_once(
+    provider: Any,
+    req: CompletionRequest,
+    *,
+    session: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> CompletionResult:
+    """One whole answer. A cut-off one is continued, never taken as finished."""
+    result = _complete_part(provider, req, session=session, metadata=metadata)
+    text = ""
+    for _more in range(_CUT_OFF_MAX):
+        raw = getattr(result, "raw", None)
+        if not isinstance(raw, dict) or raw.get("finish_reason") != "length" or "max_tokens" in (req.extra or {}):
+            break
+        # Some models put a tool call into the text; a cut one is noise.
+        part = (result.text or "").split("<\uff5c", 1)[0]
+        text += part
+        if req.on_status:
+            req.on_status("the answer was cut off, continuing...")
+        req = replace(req, messages=[
+            *req.messages,
+            {"role": "assistant", "content": part or "(cut off)"},
+            {"role": "user", "content": _CUT_OFF_NOTICE},
+        ])
+        result = _complete_part(provider, req, session=session, metadata=metadata)
+    if text:
+        result.text = (text + (result.text or "")).strip()
+    return result
+
+
+def _complete_part(
     provider: Any,
     req: CompletionRequest,
     *,
