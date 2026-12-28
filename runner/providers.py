@@ -562,6 +562,15 @@ def _accumulate_tool_calls(tools: dict[int, dict[str, Any]], calls: Any) -> None
                 slot["function"][key] = value
 
 
+DEFAULT_MAX_TOKENS = 32_000
+SMALL_MAX_TOKENS = 4096
+
+
+def _limit_error(text: str) -> bool:
+    low = text.lower()
+    return any(part in low for part in ("max_tokens", "max_completion_tokens", "in the completion", "in the output"))
+
+
 def consume_sse(
     lines: Iterable[bytes | str],
     *,
@@ -576,6 +585,7 @@ def consume_sse(
     text_parts: list[str] = []
     tools: dict[int, dict[str, Any]] = {}
     usage_raw: dict[str, Any] | None = None
+    finish = ""
     n = 0
     for raw in lines:
         line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
@@ -595,6 +605,7 @@ def consume_sse(
         if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
             usage_raw = chunk["usage"]
         choice = (chunk.get("choices") or [{}])[0]
+        finish = str(choice.get("finish_reason") or finish)
         delta = choice.get("delta") or {}
         reasoning = delta.get("reasoning") or delta.get("reasoning_content")
         if isinstance(reasoning, str) and reasoning and on_thought:
@@ -613,7 +624,11 @@ def consume_sse(
     meta: dict[str, Any] = {"sse_chunks": n}
     if usage_raw is not None:
         meta["usage"] = usage_raw
-    return "".join(text_parts).strip(), tool_list, meta
+    if finish:
+        meta["finish_reason"] = finish
+    text = "".join(text_parts)
+    # The rest of a cut-off answer follows: the space at the cut belongs to it.
+    return (text.lstrip() if finish == "length" else text.strip()), tool_list, meta
 
 
 def _set_socket_timeout(resp: Any, seconds: float) -> None:
@@ -986,7 +1001,9 @@ class OpenAICompatProvider:
             else:
                 body["temperature"] = 0.2
 
-        # Set default max_tokens to prevent infinite generation loops
+        # Set default max_tokens to prevent infinite generation loops. Writing
+        # one file and thinking about it must fit.
+        own_limit = False
         if "max_tokens" not in extra:
             max_env = os.environ.get("LLM_MAX_TOKENS")
             if max_env is not None:
@@ -997,7 +1014,8 @@ class OpenAICompatProvider:
             elif "max_tokens" in self.manifest:
                 body["max_tokens"] = int(self.manifest["max_tokens"])
             else:
-                body["max_tokens"] = 4096
+                body["max_tokens"] = DEFAULT_MAX_TOKENS
+                own_limit = True
 
         if req.tools:
             body["tools"] = req.tools
@@ -1055,7 +1073,7 @@ class OpenAICompatProvider:
             return CompletionResult(
                 text=str(msg.get("content") or "").strip(),
                 tool_calls=msg.get("tool_calls") or None,
-                raw=data,
+                raw={**data, "finish_reason": choice.get("finish_reason")},
                 usage=normalize_usage(data.get("usage"), model=model),
             )
 
@@ -1084,6 +1102,15 @@ class OpenAICompatProvider:
                             )
                         attempt_body = next_body
                         continue
+                if own_limit and "max_tokens" in attempt_body and (
+                    e.code == 402 or (e.code == 400 and _limit_error(err))
+                ):
+                    # A small model, or little credit left. The limit was ours.
+                    own_limit = False
+                    attempt_body = {k: v for k, v in attempt_body.items() if k != "max_tokens"}
+                    if e.code == 402:
+                        attempt_body["max_tokens"] = SMALL_MAX_TOKENS
+                    continue
                 raise RuntimeError(f"chat completions HTTP {e.code}: {err}") from e
             except (TimeoutError, urllib.error.URLError) as e:
                 reason = getattr(e, "reason", e)
