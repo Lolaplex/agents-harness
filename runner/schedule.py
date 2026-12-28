@@ -770,6 +770,8 @@ def _collect_due(now: datetime, ws: "Workspace") -> tuple[List[Dict[str, Any]], 
 
     for s in schedules:
         name = str(s["name"])
+        if s.get("paused"):
+            continue
         if _inflight(state, name, now):
             continue
         if "at" in s:

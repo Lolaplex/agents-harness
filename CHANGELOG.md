@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Every schedule can be paused (`"paused": true` in its manifest), fixed-text reminders too. Before, only routines could.
 - Terminal commands take `cwd`, a folder inside the workspace. The git rules and the question to the person look at the command and folder that really run.
 - An answer that reaches the output limit is continued and joined to one answer. Before, the turn ended silently in the middle, and a half tool call was tried or lost.
 - Tool `pull-request` (`runner/pr_tool.py`): open a pull request, read its checks with the end of failed logs and its comments, and answer in a review thread. Uses the signed-in `gh`. Merging stays with the person.
