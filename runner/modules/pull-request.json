@@ -1,0 +1,120 @@
+{
+  "name": "pull-request",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.pr_tool",
+  "rests_on": "GitHub pull requests: view (checks, end of failed logs, comments), open (for the pushed current branch), comment (also as a reply to a review comment). Does not merge. exit 0 = ran; exit 2 = refused",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 180,
+  "as_tool": true,
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "command": {
+        "type": "string",
+        "description": "view, open (needs title and body) or comment (needs number and body)"
+      },
+      "number": {
+        "type": "integer",
+        "description": "Default: the pull request of the current branch."
+      },
+      "body": {
+        "type": "string",
+        "description": "What changed and why, in Markdown"
+      },
+      "reply_to": {
+        "type": "integer",
+        "description": "id of a comment of kind line, to answer in its thread"
+      },
+      "repo": {
+        "type": "string",
+        "description": "Repository path. Default: the git root of the working directory."
+      },
+      "title": {
+        "type": "string"
+      },
+      "base": {
+        "type": "string",
+        "description": "Target branch. Default: the default branch on GitHub."
+      },
+      "draft": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "command"
+    ]
+  },
+  "commands": {
+    "view": {
+      "side_effects": "read-only",
+      "action": "pull_request.view",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "description": "Default: the pull request of the current branch."
+          },
+          "repo": {
+            "type": "string",
+            "description": "Repository path. Default: the git root of the working directory."
+          }
+        }
+      }
+    },
+    "open": {
+      "side_effects": "mutating",
+      "action": "pull_request.open",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Required"
+          },
+          "body": {
+            "type": "string",
+            "description": "What changed and why, in Markdown"
+          },
+          "base": {
+            "type": "string",
+            "description": "Target branch. Default: the default branch on GitHub."
+          },
+          "draft": {
+            "type": "boolean"
+          },
+          "repo": {
+            "type": "string",
+            "description": "Repository path. Default: the git root of the working directory."
+          }
+        }
+      }
+    },
+    "comment": {
+      "side_effects": "mutating",
+      "action": "pull_request.comment",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "body": {
+            "type": "string"
+          },
+          "reply_to": {
+            "type": "integer",
+            "description": "id of a comment of kind line, to answer in its thread"
+          },
+          "repo": {
+            "type": "string",
+            "description": "Repository path. Default: the git root of the working directory."
+          }
+        }
+      }
+    }
+  }
+}
