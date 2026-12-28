@@ -189,6 +189,25 @@ class TestSchedule(unittest.TestCase):
         later = tick(base_time=datetime(2026, 9, 5, 9, 0, tzinfo=timezone.utc))
         self.assertEqual(later, [])
 
+    def test_a_paused_entry_does_not_fire_and_goes_on_later(self):
+        for name, due in (("tea", {"cron": "0 9 * * *"}), ("once", {"at": "2026-09-05T08:59:00+00:00"})):
+            add_schedule(name=name, verb="python -c \"print('x')\"", timezone_name="UTC", **due)
+        now = datetime(2026, 9, 5, 9, 0, tzinfo=timezone.utc)
+
+        def pause(value):
+            for name in ("tea", "once"):
+                path = os.path.join(self.temp_dir, f"{name}.json")
+                with open(path, encoding="utf-8") as f:
+                    row = json.load(f)
+                row["paused"] = value
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(row, f)
+
+        pause(True)
+        self.assertEqual(tick(base_time=now), [])
+        pause(False)
+        self.assertEqual({row["schedule"] for row in tick(base_time=now)}, {"tea", "once"})
+
     def test_same_minute_and_grace_window(self):
         add_schedule(
             name="hourly",
