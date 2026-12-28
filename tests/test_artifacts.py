@@ -26,6 +26,7 @@ from runner.artifacts import (
     list_artifacts,
     register_artifact_bytes,
     register_artifact_file,
+    store_upload,
 )
 from runner.executor import execute_job
 from runner.mcp_client import ArtifactToolResult, _content_text
@@ -51,6 +52,33 @@ def _write_png(path: Path) -> Path:
 
 
 class TestArtifactStore(unittest.TestCase):
+    def test_a_sent_file_is_stored_in_pieces_without_the_cap(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {"AGENTS_ARTIFACT_MAX_BYTES": "10"}):
+            _host, ws, _env = _host_ws(tmp)
+            pieces = [b"%PDF-1.7 ", b"x" * 100, b"y" * 100]
+            ref = store_upload(iter(pieces), ws=ws, name="../Plan März.pdf", session="ses_1")
+            self.assertEqual(
+                (ref["name"], ref["mime"], ref["size"], ref["module"], ref["session"]),
+                ("Plan März.pdf", "application/pdf", 209, "upload", "ses_1"))
+            self.assertEqual((ws.dir / ref["rel_path"]).read_bytes(), b"".join(pieces))
+            self.assertEqual(ref["sha256"], hashlib.sha256(b"".join(pieces)).hexdigest())
+            self.assertEqual(get_artifact(ws, ref["id"])["name"], "Plan März.pdf")
+
+    def test_a_broken_off_upload_leaves_nothing(self):
+        def broken():
+            yield b"half"
+            raise OSError("gone")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _host, ws, _env = _host_ws(tmp)
+            with self.assertRaises(OSError):
+                store_upload(broken(), ws=ws, name="a.txt")
+            with self.assertRaises(ArtifactError):
+                store_upload(iter([]), ws=ws, name="a.txt")
+            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(list((ws.dir / "artifacts" / "files").iterdir()), [])
+
     def test_valid_screenshot_file_registers_exact_ref_shape(self):
         with tempfile.TemporaryDirectory() as tmp:
             _host, ws, _env = _host_ws(tmp)

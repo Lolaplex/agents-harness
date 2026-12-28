@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A file a person sends is stored in pieces (`artifacts.store_upload`), without the size cap that guards files claimed by tools.
 - An external agent learns who the user is in every chat of their own (`orchestrator.external_note`), never in a room, a shared workspace or a job.
 - The git guards also apply to commands typed into the terminal tool (`shell_git.py`): force pushes, pushes to and deletes of protected branches and foreign commit authors are refused with the message of the git tool, also inside `sh -c`.
 - External agents (ACP) can lead and work in klanker (`mcp_server.py`, `orchestrator.py`): a lead gets `specialist_list`, `specialist_delegate` and `specialist_spawn` as tools, and `external_note` carries the rules and the role text they never saw before, so they no longer hide work in their own sub-agents.
