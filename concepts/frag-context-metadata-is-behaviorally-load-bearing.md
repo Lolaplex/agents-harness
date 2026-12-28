@@ -1,7 +1,7 @@
 ---
 type: belief
 id: frag-context-metadata-is-behaviorally-load-bearing
-provenance: agents-bench tau2race — frozen-world tasks failed on injected wall-clock metadata, not on task content
+provenance: lolaplex-bench tau2race — frozen-world tasks failed on injected wall-clock metadata, not on task content
 ts: 2026-11-25
 ---
 
