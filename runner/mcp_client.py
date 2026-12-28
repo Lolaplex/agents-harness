@@ -991,6 +991,17 @@ def close_mcp_wire_pool() -> None:
             pass
 
 
+def close_mcp_wire(spec: dict[str, Any]) -> None:
+    """Shut down the pooled subprocess of one server, if there is one."""
+    with _STDIO_POOL_LOCK:
+        entry = _STDIO_POOL.pop(_stdio_pool_key(spec), None)
+    if entry is not None:
+        try:
+            entry[1].close()
+        except Exception:
+            pass
+
+
 atexit.register(close_mcp_wire_pool)
 
 
