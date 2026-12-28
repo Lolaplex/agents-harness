@@ -1058,6 +1058,11 @@ _TOOL_FENCE = re.compile(
     r"```(?:json|tool)?\s*(\{.*?\})\s*```",
     re.DOTALL,
 )
+_TOOL_CALL_COLON = re.compile(
+    r"<\|?tool_call>\s*call:([A-Za-z0-9_.\-]+)\s*(\{.*?\})\s*<tool_call\|?>",
+    re.DOTALL,
+)
+_TOOL_COLON_KEY = re.compile(r"([{,]\s*)([A-Za-z_][\w.]*)\s*:")
 
 
 def _json_tool_call(blob: str, call_id: str) -> dict[str, Any] | None:
@@ -1099,22 +1104,51 @@ def _func_tool_call(name: str, body: str, call_id: str) -> dict[str, Any] | None
     }
 
 
+def _colon_tool_call(name: str, body: str, call_id: str) -> dict[str, Any] | None:
+    """call:NAME{args} variant — bare keys and <|"|> quote escapes tolerated."""
+    name = name.strip()
+    if not name:
+        return None
+    cleaned = body.replace('<|"|>', '"').replace("<|'>", "'")
+    try:
+        args = json.loads(cleaned)
+    except json.JSONDecodeError:
+        try:
+            args = json.loads(_TOOL_COLON_KEY.sub(r'\1"\2":', cleaned))
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(args, dict):
+        return None
+    if is_cordis_tool(name):
+        fn_name, fn_args = name, args
+    else:
+        fn_name, fn_args = "call_job", {"name": name, "arguments": args}
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": fn_name, "arguments": json.dumps(fn_args, ensure_ascii=False)},
+    }
+
+
 def _parse_text_tool_calls(text: str) -> tuple[list[dict[str, Any]] | None, str]:
     """Local models sometimes emit a tool call as XML/JSON in content."""
     if not text:
         return None, text
     calls: list[dict[str, Any]] = []
     rest = text
-    # Collect every <tool_call> block — JSON body or <function=…> body —
-    # in document order; leftover prose stays in text.
+    # Collect every <tool_call> block — JSON body, <function=…> body, or
+    # call:NAME{args} body — in document order; leftover prose stays in text.
     while True:
         m_json = _TOOL_TAG.search(rest)
         m_func = _TOOL_FUNC.search(rest)
-        match = min((m for m in (m_json, m_func) if m), key=lambda m: m.start(), default=None)
+        m_colon = _TOOL_CALL_COLON.search(rest)
+        match = min((m for m in (m_json, m_func, m_colon) if m), key=lambda m: m.start(), default=None)
         if match is None:
             break
         if match is m_func:
             parsed = _func_tool_call(match.group(1), match.group(2), f"text_{len(calls)+1}")
+        elif match is m_colon:
+            parsed = _colon_tool_call(match.group(1), match.group(2), f"text_{len(calls)+1}")
         else:
             parsed = _json_tool_call(match.group(1), f"text_{len(calls)+1}")
         rest = (rest[: match.start()] + rest[match.end() :]).strip()

@@ -267,6 +267,23 @@ class TestModulesAndLoop(unittest.TestCase):
         self.assertIn("canary", parsed[0]["function"]["arguments"])
         self.assertEqual(rest, "thinking")
 
+    def test_parse_text_tool_call_colon_module(self):
+        parsed, rest = _parse_text_tool_calls(
+            'checking\n<|tool_call>call:mcp.memory.search{query:<|"|>canary<|"|>,limit:1}<tool_call|>\n'
+        )
+        self.assertEqual(parsed[0]["function"]["name"], "call_job")
+        args = json.loads(parsed[0]["function"]["arguments"])
+        self.assertEqual(args["name"], "mcp.memory.search")
+        self.assertEqual(args["arguments"]["query"], "canary")
+        self.assertEqual(rest, "checking")
+
+    def test_parse_text_tool_call_colon_cordis(self):
+        parsed, _rest = _parse_text_tool_calls(
+            '<|tool_call>call:list_catalog{limit:3}<tool_call|>'
+        )
+        self.assertEqual(parsed[0]["function"]["name"], "list_catalog")
+        self.assertEqual(json.loads(parsed[0]["function"]["arguments"]), {"limit": 3})
+
     @unittest.skipUnless(importlib.util.find_spec("agents_memory"), "agents-memory not installed")
     def test_complete_passes_tools_and_tool_results(self):
         seen: list[CompletionRequest] = []
