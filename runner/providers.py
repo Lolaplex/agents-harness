@@ -34,7 +34,7 @@ def _provider_dirs(primary: Path | None = None) -> list[Path]:
     """Package providers first; host dir and AGENTS_PROVIDERS_DIR overlay by name.
 
     Machine URLs and tokens live in overlays (``<host>/providers``,
-    agents-sandbox), not in the clone. Later dirs win on name collision;
+    lolaplex-sandbox), not in the clone. Later dirs win on name collision;
     an explicit AGENTS_PROVIDERS_DIR is the strongest pick.
     """
     dirs = [primary or PROVIDERS_DIR]
@@ -476,7 +476,7 @@ class EchoProvider:
 class ScriptedToolProvider:
     """First complete() is a tool call. After a tool result, echo that stdout.
 
-    Used by agents-sandbox to prove a skill/tool turn through the loop without
+    Used by lolaplex-sandbox to prove a skill/tool turn through the loop without
     an LLM. Overlay JSON may set tool_name and tool_arguments.query.
     """
 
