@@ -10,7 +10,7 @@ Each tool remains a separate package with one job:
 | agents-memory | typed markdown SoT + catalog pointers |
 | agents-docs | docsets |
 | agents-harness | schedule + exit codes |
-| agents-bench | eval |
+| lolaplex-bench | eval |
 
 `agents-brain` is a later install bundle of those CLIs for the full harness agent-loop. It is not a merged store. plexd `agents-runner` is the later verified scheduler; manifests migrate 1:1.
 
