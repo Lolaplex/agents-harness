@@ -63,6 +63,19 @@ class TestExternalAgents(unittest.TestCase):
         with patch.dict(os.environ, {"AGENTS_ORCHESTRATOR_MODE": "0"}):
             self.assertEqual(orchestrator.external_note("checker"), "")
 
+    def test_every_chat_tells_who_the_user_is_but_no_room_and_no_job(self):
+        profile = {"display": "Ada", "work": "", "timezone": "Europe/Berlin", "did": "did:key:x"}
+        with patch("runner.user_profile.load_user_profile", return_value=profile):
+            for mode in ("", "lead"):
+                with patch.dict(os.environ, {"AGENTS_ORCHESTRATOR_MODE": mode, "AGENTS_ROOM_MODE": ""}):
+                    note = orchestrator.external_note("default")
+                self.assertIn("Name: Ada\nTime zone: Europe/Berlin", note)
+                self.assertNotIn("did:key", note)
+            with patch.dict(os.environ, {"AGENTS_ORCHESTRATOR_MODE": "", "AGENTS_ROOM_MODE": "1"}):
+                self.assertEqual(orchestrator.external_note("default"), "")
+            with patch.dict(os.environ, {"AGENTS_ORCHESTRATOR_MODE": "worker", "AGENTS_ROOM_MODE": ""}):
+                self.assertNotIn("Ada", orchestrator.external_note("checker"))
+
     def test_child_turn_of_an_external_agent_goes_through_the_relay(self):
         from runner import delegate
 

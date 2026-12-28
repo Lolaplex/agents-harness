@@ -331,20 +331,36 @@ def prompt_note() -> str:
     return ""
 
 
+def _about_the_user(workspace: Any = None) -> str:
+    """The person's own profile, never told in a room or a shared workspace."""
+    if os.environ.get("AGENTS_ROOM_MODE", "").strip():
+        return ""
+    from .user_profile import load_user_profile
+
+    profile = load_user_profile(workspace)
+    names = {"display": "Name", "work": "Work", "timezone": "Time zone",
+             "language": "Language", "tone": "Tone"}
+    lines = [f"{label}: {' '.join(profile[key].split())}"
+             for key, label in names.items() if profile.get(key)]
+    return "The user you talk to:\n" + "\n".join(lines) if lines else ""
+
+
 def external_note(persona: str = "", workspace: Any = None) -> str:
     """What a foreign agent must be told about its place in klanker.
 
-    It never sees the loop's system prompt, so the mode rules and the text of
-    its role have to travel with the message.
+    It never sees the loop's system prompt, so the mode rules, the text of its
+    role and the user's profile have to travel with the message.
     """
     current = mode()
-    if current not in {"lead", "worker"}:
-        return ""
-    chunks = [_EXTERNAL_LEAD if current == "lead" else _EXTERNAL_WORKER, prompt_note()]
-    if current == "worker":
-        from .personas import load_persona
+    if current != "worker":
+        about = _about_the_user(workspace)
+        if current != "lead":
+            return about
+        return "\n\n".join(filter(None, [_EXTERNAL_LEAD, prompt_note(), about]))
+    chunks = [_EXTERNAL_WORKER, prompt_note()]
+    from .personas import load_persona
 
-        role = str((load_persona(persona, workspace) or {}).get("system_append") or "").strip()
-        if role:
-            chunks.append(f"Your role:\n{role}")
+    role = str((load_persona(persona, workspace) or {}).get("system_append") or "").strip()
+    if role:
+        chunks.append(f"Your role:\n{role}")
     return "\n\n".join(chunks)
