@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- One MCP server can be stopped on its own (`mcp_client.close_mcp_wire`), for example when its plugin is switched off.
 - A file a person sends is stored in pieces (`artifacts.store_upload`), without the size cap that guards files claimed by tools.
 - An external agent learns who the user is in every chat of their own (`orchestrator.external_note`), never in a room, a shared workspace or a job.
 - The git guards also apply to commands typed into the terminal tool (`shell_git.py`): force pushes, pushes to and deletes of protected branches and foreign commit authors are refused with the message of the git tool, also inside `sh -c`.
