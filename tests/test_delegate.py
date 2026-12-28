@@ -26,6 +26,18 @@ class TestDelegate(unittest.TestCase):
         self.assertEqual(out["exit_code"], 0)
         self.assertIn("echo-task-check", out["stdout"])
 
+    def test_two_jobs_are_not_two_new_people(self) -> None:
+        import json
+        from unittest.mock import patch
+
+        users = os.path.join(self._tmp.name, "users.json")
+        with patch.dict(os.environ, {"AGENTS_USERS_FILE": users}):
+            for task in ("first job", "second job"):
+                spawned = delegate.spawn(task, provider="echo")
+                self.assertEqual(delegate.result(spawned["id"], timeout_sec=120)["exit_code"], 0)
+        with open(users, encoding="utf-8") as fh:
+            self.assertEqual(len(json.load(fh)["users"]), 1)
+
     def test_list_and_status(self) -> None:
         spawned = delegate.spawn("noop", provider="echo")
         dlg_id = spawned["id"]

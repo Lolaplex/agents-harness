@@ -587,7 +587,8 @@ def _run_supervisor(dlg_id: str) -> int:
         *head,
         f"--session={session}",
         "--channel=delegate",
-        f"--user={dlg_id}",
+        # One handle for all jobs: a handle per job made a new person each time.
+        "--user=job",
         f"--message={meta.get('task') or ''}",
         "--complete",
         "--deliver=buffered",

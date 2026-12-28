@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `call_job` validates arguments against the resolved command spec before approval/execution: missing required keys and invented keys come back in the same turn with the valid parameter names, so a corrected retry lands before the model replies. The contract layer is the command spec, never the router envelope — `commands_from` modules with no resolved command skip validation, `additionalProperties: true` schemas stay open, and the tolerant-mapped legacy modules keep their documented synonyms. Presence only, never types. The `call_job` description carries the discovery contract: exact names from pinned examples or `load_schema`; invented or missing required parameters are rejected with the valid names.
 
 ### Fixed
+- A delegated job no longer adds a new person to `users.json`; all jobs share one handle (`delegate:job`).
 - Asking a colleague or starting a delegate works when the model is an external agent (`delegate.py`): the turn went to the built-in loop, which cannot run it, and ended with "persona turn failed or timed out".
 - Turns started by another turn (`persona.ask`, `persona.handoff`, `specialist.delegate`) inherit its provider, model and reasoning; before, a specialist failed with `LLM_BASE_URL required`.
 - Specialists made on another device (synced `persona:*` rows) are listed and can be asked; archived and deleted ones are hidden.
