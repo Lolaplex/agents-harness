@@ -296,6 +296,25 @@ def _schema_args(spec: dict[str, Any], arguments: dict[str, Any], invoked: str |
     return [*head, *out]
 
 
+def split_run(words: list[str]) -> tuple[str, list[str]]:
+    """``(folder, command)`` of what follows ``run`` or ``bg`` of the terminal.
+
+    Every guard that looks at the command goes through here, so an option in
+    front of it can never hide it.
+    """
+    rest = [str(word) for word in words]
+    folder = ""
+    while rest and rest[0].startswith("-"):
+        word = rest.pop(0)
+        if word == "--":
+            break
+        # argparse also takes unambiguous short forms such as --cw.
+        name, _, value = word.partition("=")
+        if len(name) > 2 and "--cwd".startswith(name):
+            folder = value or (rest.pop(0) if rest else "")
+    return folder, rest
+
+
 def declared_argv(mod: Any, arguments: Any) -> list[str] | None:
     """Argv for a declared command, or None so the caller keeps its own builder.
 
@@ -318,7 +337,7 @@ def declared_argv(mod: Any, arguments: Any) -> list[str] | None:
     if isinstance(args, list) and args and str(args[0]) in names:
         head = str(args[0])
         rest = [str(item) for item in args[1:]]
-        if _wants_double_dash(spec) and rest[:1] != ["--"]:
+        if _wants_double_dash(spec) and not (rest and rest[0].startswith("--")):
             return [head, "--", *rest]
         return [head, *rest]
     if not isinstance(args, dict):
@@ -328,14 +347,15 @@ def declared_argv(mod: Any, arguments: Any) -> list[str] | None:
         head = str(argv[0])
         if head in names:
             rest = [str(item) for item in argv[1:]]
-            if _wants_double_dash(spec) and rest[:1] != ["--"]:
+            if _wants_double_dash(spec) and not (rest and rest[0].startswith("--")):
                 return [head, "--", *rest]
             return [head, *rest]
         if _wants_double_dash(spec):
             body = [str(item) for item in argv]
             if body[:1] == ["--"]:
                 body = body[1:]
-            return [*canonical.split(), "--", *body]
+            options = _schema_args(spec, {k: v for k, v in args.items() if k != "argv"}, canonical.split())
+            return [*options, "--", *body]
     invoked = base
     for key in ("command_name", "subcommand", "command", "cmd", "name"):
         val = args.get(key)

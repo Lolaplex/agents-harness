@@ -14,6 +14,7 @@ import shlex
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
+from .helpjson import split_run
 from .git_tool import (
     GitToolError,
     current_branch,
@@ -146,10 +147,8 @@ def refuse_terminal_git(
     words = list(cmd)[list(cmd).index("agents_terminal") + 1 :]
     if not words or words[0] not in ("run", "bg"):
         return None
-    words = words[1:]
-    while words and words[0].startswith("-"):
-        words = words[1:]
-    base = Path(str((env or os.environ).get("AGENTS_WORKDIR") or cwd or Path.cwd())).expanduser()
+    folder, words = split_run(words[1:])
+    base = Path(str((env or os.environ).get("AGENTS_WORKDIR") or cwd or Path.cwd())).expanduser() / folder
     try:
         for assignments, args, folder in _git_calls(words, base):
             _check(assignments, args, folder, workspace)

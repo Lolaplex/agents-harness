@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Terminal commands take `cwd`, a folder inside the workspace. The git rules and the question to the person look at the command and folder that really run.
 - An answer that reaches the output limit is continued and joined to one answer. Before, the turn ended silently in the middle, and a half tool call was tried or lost.
 - Tool `pull-request` (`runner/pr_tool.py`): open a pull request, read its checks with the end of failed logs and its comments, and answer in a review thread. Uses the signed-in `gh`. Merging stays with the person.
 - `_parse_text_tool_calls` accepts a fourth text-call dialect, `<|tool_call>call:NAME{args}<tool_call|>` (runner/loop.py): `call:`-prefixed module names map to `call_job{name, arguments}` while Cordis tool names pass through; bare argument keys and `<|"|>` quote escapes are tolerated. Distilled/local models that emit this variant no longer leak the call as prose.
