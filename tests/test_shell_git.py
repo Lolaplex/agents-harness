@@ -49,12 +49,12 @@ def refusal(*argv: str) -> str | None:
     ("bash -lc 'git push --force'", FORCE),
     ("if true; then git push --force; fi", FORCE),
     ("git push origin HEAD:trunk", MAIN),
-    ("cd /elsewhere; git -C {repo} push origin trunk", MAIN),
+    ('cd /elsewhere; git -C "{repo}" push origin trunk', MAIN),
     ("git branch -D trunk", "refused: delete of protected branch trunk"),
     ("git push origin $BRANCH", "refused: write the branch name out, a push cannot be checked with a variable"),
 ])
 def test_refused_inside_a_shell(repo: Path, line: str, message: str) -> None:
-    assert refusal("sh", "-c", line.replace("{repo}", str(repo))) == message
+    assert refusal("sh", "-c", line.replace("{repo}", repo.as_posix())) == message
 
 
 @pytest.mark.parametrize("line", [

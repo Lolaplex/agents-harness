@@ -29,6 +29,7 @@ EXPECTED_ARGV = {
     "list": ["list"],
     "read": ["read", "README.md"],
     "grep": ["grep", "TODO", "--glob", "*"],
+    "glob": ["glob", "TODO", "--root", "root"],
     "stat": ["stat", "README.md"],
     "write": ["write", "notes.txt", "--content", "hello world"],
     "edit": ["edit", "notes.txt", "--old", "hello world", "--new", "hello there"],
