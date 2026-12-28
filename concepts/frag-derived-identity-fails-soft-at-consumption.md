@@ -1,7 +1,7 @@
 ---
 type: belief
 id: frag-derived-identity-fails-soft-at-consumption
-provenance: agents-bench tau2race substrate hardening — approval allowlist silently scoped to ws-.agents on legacy hosts
+provenance: lolaplex-bench tau2race substrate hardening — approval allowlist silently scoped to ws-.agents on legacy hosts
 ts: 2026-11-25
 ---
 
