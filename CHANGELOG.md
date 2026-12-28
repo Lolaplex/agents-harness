@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `_parse_text_tool_calls` accepts a fourth text-call dialect, `<|tool_call>call:NAME{args}<tool_call|>` (runner/loop.py): `call:`-prefixed module names map to `call_job{name, arguments}` while Cordis tool names pass through; bare argument keys and `<|"|>` quote escapes are tolerated. Distilled/local models that emit this variant no longer leak the call as prose.
+- External agents get the tools of the plugins that are switched on in the workspace (`mcp_server.py`), under their own names and with the same approvals.
 - One MCP server can be stopped on its own (`mcp_client.close_mcp_wire`), for example when its plugin is switched off.
 - A file a person sends is stored in pieces (`artifacts.store_upload`), without the size cap that guards files claimed by tools.
 - An external agent learns who the user is in every chat of their own (`orchestrator.external_note`), never in a room, a shared workspace or a job.

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
+import sys
+from collections.abc import Callable
+from typing import Any
 
 try:
     # Zero-dep stdlib shim (wave-24): preferred when agents-workspace>=0.3 is present.
@@ -277,7 +281,33 @@ if orchestrator_mode() == "lead":
         mcp.tool()(_tool)
 
 
+def _plugin_tool(module: str) -> Callable[..., str]:
+    def run(**arguments: Any) -> str:
+        return _cordis_job(module, arguments)
+
+    return run
+
+
+def _offer_plugin_tools() -> None:
+    """Give an external agent the tools of the plugins switched on here.
+
+    Such an agent never sees the module catalog. The tools keep their own
+    names and parameters and run through the same gates as everywhere else."""
+    for mod in list_modules():
+        server, tool = str(mod.get("mcp_server") or ""), str(mod.get("mcp_tool") or "")
+        if mod.get("kind") != "mcp_remote" or not server.startswith("plugin-") or not tool:
+            continue
+        name = re.sub(r"[^A-Za-z0-9_-]", "_", f"{server.removeprefix('plugin-')}_{tool}")
+
+        mcp.add_tool(_plugin_tool(str(mod["name"])), name=name, description=str(mod.get("rests_on") or name))
+        mcp._tool_manager.get_tool(name).inputSchema = mod.get("parameters") or {"type": "object"}
+
+
 def main() -> None:
+    try:
+        _offer_plugin_tools()
+    except Exception as exc:  # noqa: BLE001 - a broken plugin must not take the other tools along
+        print(f"plugin tools not available: {type(exc).__name__}: {exc}", file=sys.stderr)
     mcp.run()
 
 
