@@ -22,11 +22,11 @@
             "items": {
               "type": "string"
             },
-            "description": "Argv executed with no shell"
+            "description": "Program and arguments. On Windows, PowerShell commands and dir work too"
           },
           "command": {
             "type": "string",
-            "description": "Command string executed by run when argv is not supplied"
+            "description": "A whole command line instead of argv. On Windows it runs in PowerShell"
           },
           "cmd": {
             "type": "string",
@@ -34,7 +34,7 @@
           },
           "cwd": {
             "type": "string",
-            "description": "Directory to run in, inside the workspace. Use this instead of a shell with cd",
+            "description": "Directory to run in, relative to the workspace or absolute. A locked workspace allows only its own folders. Use this instead of a shell with cd",
             "default": "."
           }
         },
@@ -52,11 +52,11 @@
         "items": {
           "type": "string"
         },
-        "description": "Argv executed with no shell"
+        "description": "Program and arguments. On Windows, PowerShell commands and dir work too"
       },
       "command": {
         "type": "string",
-        "description": "Command string executed by run when argv is not supplied"
+        "description": "A whole command line instead of argv. On Windows it runs in PowerShell"
       },
       "cmd": {
         "type": "string",
@@ -64,7 +64,7 @@
       },
       "cwd": {
         "type": "string",
-        "description": "Directory to run in, inside the workspace. Use this instead of a shell with cd",
+        "description": "Directory to run in, relative to the workspace or absolute. A locked workspace allows only its own folders. Use this instead of a shell with cd",
         "default": "."
       }
     },

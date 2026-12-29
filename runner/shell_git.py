@@ -80,6 +80,8 @@ def _git_calls(argv: Sequence[str], cwd: Path, depth: int = 0) -> Iterator[tuple
         rest.pop(0)
     # sh takes one string, cmd and PowerShell join everything that follows.
     script = " ".join(rest) if head in ("cmd", "powershell", "pwsh") else "".join(rest[:1])
+    if head in ("cmd", "powershell", "pwsh"):
+        script = script.replace("\\", "\\\\")  # a backslash is part of a path there
     try:
         commands = _simple_commands(script)
     except ValueError:
