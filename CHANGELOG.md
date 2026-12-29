@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- The recall source `repo`, a word scan of the first 200 files of the folder. Shared rooms get no recall any more.
+
 ### Added
 - The rules of the lead name the parameters for handing out and continuing work. Real models guessed them, failed and did everything alone.
 - Every schedule can be paused (`"paused": true` in its manifest), fixed-text reminders too. Before, only routines could.

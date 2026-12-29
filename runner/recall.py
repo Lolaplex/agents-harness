@@ -3,8 +3,7 @@
 One short instruction line is added to the system prompt when the switch is
 on. Hits, if any, are a separate fenced message ahead of the user turn.
 Nothing here imports a memory package. Hosts register a provider or set
-``AGENTS_RECALL_CMD``. An optional bounded repo scan is a source, not a
-dependency.
+``AGENTS_RECALL_CMD``.
 
 ``AGENTS_RECALL=1`` enables. ``AGENTS_RECALL=0`` disables. When the variable
 is unset, host ``agents.json`` and workspace ``config.json`` key ``recall.enabled``
@@ -14,8 +13,6 @@ Sources (``recall.sources`` or ``AGENTS_RECALL_SOURCES``, comma-separated):
 
 - ``registered`` — ``register_recall_provider`` callables (default)
 - ``command`` — ``AGENTS_RECALL_CMD`` (default)
-- ``repo`` — bounded text scan under ``AGENTS_RECALL_ROOT``, ``AGENTS_GIT_REPO``,
-  or the workspace workdir (default)
 
 A provider is ``fn(request: RecallRequest) -> hits``. A hit is a
 ``RecallHit`` or a mapping with ``text`` and optional ``source`` and
@@ -26,11 +23,9 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable
 
 from .fence import fence_untrusted
@@ -43,32 +38,8 @@ RECALL_PROMPT_LINE = (
 
 DEFAULT_MAX_CHARS = 4000
 DEFAULT_MAX_HITS = 5
-DEFAULT_SOURCES = ("registered", "command", "repo")
+DEFAULT_SOURCES = ("registered", "command")
 _QUERY_MAX = 2000
-_REPO_FILES = 200
-_REPO_FILE_BYTES = 65536
-_SKIP_DIRS = {
-    ".git",
-    "node_modules",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "dist",
-    "build",
-    ".tox",
-    ".mypy_cache",
-}
-_TEXT_SUFFIXES = {
-    ".md",
-    ".txt",
-    ".py",
-    ".json",
-    ".toml",
-    ".yml",
-    ".yaml",
-    ".rst",
-}
-_TERM = re.compile(r"[A-Za-z0-9_]{4,}")
 
 
 @dataclass(frozen=True)
@@ -263,98 +234,6 @@ def _parse_command_output(text: str) -> list[RecallHit]:
     return hits
 
 
-def recall_root(workspace=None) -> Path | None:
-    for name in ("AGENTS_RECALL_ROOT", "AGENTS_GIT_REPO"):
-        raw = os.environ.get(name, "").strip()
-        if raw:
-            return Path(raw).expanduser()
-    if workspace is not None:
-        work = getattr(workspace, "workdir", None)
-        if work:
-            return Path(work)
-    return None
-
-
-def search_repo(request: RecallRequest, root: Path) -> list[RecallHit]:
-    """Bounded lexical scan. Skips VCS and dependency directories."""
-    if not root.is_dir():
-        return []
-    terms = []
-    seen: set[str] = set()
-    for match in _TERM.findall(request.query.lower()):
-        if match not in seen:
-            seen.add(match)
-            terms.append(match)
-        if len(terms) >= 12:
-            break
-    if not terms:
-        return []
-    scored: list[tuple[int, RecallHit]] = []
-    files = 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [
-            name
-            for name in dirnames
-            if name not in _SKIP_DIRS and not name.startswith(".")
-        ]
-        for filename in filenames:
-            if files >= _REPO_FILES:
-                return _top(scored, request.limit)
-            files += 1
-            path = Path(dirpath) / filename
-            if path.suffix.lower() not in _TEXT_SUFFIXES:
-                continue
-            try:
-                if path.stat().st_size > _REPO_FILE_BYTES:
-                    continue
-                text = path.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            lowered = text.lower()
-            score = sum(1 for term in terms if term in lowered)
-            if score <= 0:
-                continue
-            window = _window(text, terms)
-            try:
-                title = str(path.relative_to(root))
-            except ValueError:
-                title = path.name
-            scored.append(
-                (score, RecallHit(source="repo", text=window, title=title))
-            )
-    return _top(scored, request.limit)
-
-
-def _window(text: str, terms: list[str]) -> str:
-    lowered = text.lower()
-    index = -1
-    for term in terms:
-        found = lowered.find(term)
-        if found >= 0 and (index < 0 or found < index):
-            index = found
-    if index < 0:
-        snippet = text[:400]
-    else:
-        start = max(0, index - 80)
-        snippet = text[start : start + 400]
-    snippet = snippet.strip()
-    if len(snippet) > 400:
-        snippet = snippet[:400]
-    return snippet
-
-
-def _top(scored: list[tuple[int, RecallHit]], limit: int) -> list[RecallHit]:
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [hit for _score, hit in scored[:limit]]
-
-
-def _repo_provider(request: RecallRequest, workspace=None) -> list[RecallHit]:
-    root = recall_root(workspace)
-    if root is None:
-        return []
-    return search_repo(request, root)
-
-
 def collect_hits(
     query: str,
     *,
@@ -363,8 +242,8 @@ def collect_hits(
     room_mode: bool = False,
 ) -> list[RecallHit]:
     """Run the enabled sources. Empty when recall is off or nothing matches."""
-    if not recall_enabled(workspace):
-        return []
+    if room_mode or not recall_enabled(workspace):
+        return []  # what a provider finds may be private to one person of the room
     text = (query or "").strip()
     if not text:
         return []
@@ -373,18 +252,12 @@ def collect_hits(
     max_chars, max_hits = _limits(workspace)
     request = RecallRequest(query=text, project=project or "", limit=max_hits, room_mode=room_mode)
     sources = set(recall_sources(workspace))
-    if room_mode:
-        # Shared rooms fail closed: host-local memory/command providers may be
-        # private to one member. The bounded repo scan is workspace-shared context.
-        sources &= {"repo"}
     hits: list[RecallHit] = []
     if "registered" in sources:
         for provider in list(_providers):
             hits.extend(_call_provider(provider, request))
     if "command" in sources:
         hits.extend(_command_provider(request))
-    if "repo" in sources:
-        hits.extend(_repo_provider(request, workspace))
     deduped: list[RecallHit] = []
     seen: set[tuple[str, str, str]] = set()
     for hit in hits:
