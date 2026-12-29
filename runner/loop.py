@@ -161,17 +161,6 @@ def _parse_actor_json(raw: str) -> dict[str, Any]:
     return {str(k): (str(v) if v is not None else "") for k, v in data.items()}
 
 
-def _resolve_max_tool_rounds(args: argparse.Namespace) -> int:
-    explicit = getattr(args, "max_tool_rounds", None)
-    if explicit is not None:
-        return max(1, int(explicit))
-    raw_env = os.environ.get("AGENTS_MAX_TOOL_ROUNDS", "").strip()
-    if raw_env:
-        return max(1, int(raw_env))
-    mode = str(getattr(args, "turn_mode", "auto") or "auto").strip().lower()
-    return {"fast": 12, "agent": 40, "deep": 80}.get(mode, 40)
-
-
 def _explicit_max_tool_rounds(args: argparse.Namespace) -> int | None:
     explicit = getattr(args, "max_tool_rounds", None)
     if explicit is not None:

@@ -21,7 +21,6 @@ from runner.schedule import (
     register_failure_handler,
     register_routine_handler,
     tick,
-    wait_for_background_ticks,
 )
 
 
@@ -34,7 +33,6 @@ class TestScheduleFailureHook(unittest.TestCase):
         os.environ.pop("AGENTS_SCHEDULE_FAILURE_CMD", None)
 
     def tearDown(self):
-        wait_for_background_ticks()
         register_failure_handler(None)
         register_routine_handler(None)
         if self.old_schedules_dir is not None:
@@ -78,7 +76,7 @@ class TestScheduleFailureHook(unittest.TestCase):
         self.assertEqual(result["status"], "FAILED")
         self.assertEqual(result["exit_code"], 3)
         self.assertIn("hookerr", result["stderr_tail"])
-        self.assertEqual(Path(ws.schedules), Path(self.temp_dir))
+        self.assertEqual(Path(ws.schedules).resolve(), Path(self.temp_dir).resolve())
 
     def test_error_routine_invokes_two_arg_handler(self):
         seen = []

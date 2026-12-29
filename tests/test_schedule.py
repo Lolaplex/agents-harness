@@ -22,7 +22,6 @@ from runner.schedule import (
     tick,
     parse_due_time,
     is_cron_due,
-    wait_for_background_ticks,
     main,
 )
 
@@ -34,7 +33,6 @@ class TestSchedule(unittest.TestCase):
         os.environ["AGENTS_SCHEDULES_DIR"] = self.temp_dir
 
     def tearDown(self):
-        wait_for_background_ticks()
         if self.old_env is not None:
             os.environ["AGENTS_SCHEDULES_DIR"] = self.old_env
         else:
@@ -494,11 +492,16 @@ class TestSchedule(unittest.TestCase):
 
     def test_tick_wait_false_returns_after_claim(self):
         import time
+        from pathlib import Path
 
+        marker = Path(self.temp_dir) / "slow-done"
         add_schedule(
             name="slow",
             cron="0 * * * *",
-            verb='python -c "import time; time.sleep(0.4); print(\'once\')"',
+            verb=(
+                'python -c "import time, pathlib; time.sleep(0.4); '
+                f"pathlib.Path({str(marker)!r}).write_text('done')\""
+            ),
             timezone_name="UTC",
         )
         when = datetime(2026, 9, 5, 8, 0, tzinfo=timezone.utc)
@@ -508,7 +511,10 @@ class TestSchedule(unittest.TestCase):
         self.assertLess(elapsed, 0.25)
         self.assertEqual(rows[0]["result"]["status"], "CLAIMED")
         self.assertEqual(tick(base_time=when, wait=False), [])
-        wait_for_background_ticks()
+        deadline = time.monotonic() + 2
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(marker.is_file())
         self.assertEqual(tick(base_time=when), [])
 
 

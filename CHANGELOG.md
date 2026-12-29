@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Removed
+- Functions without a caller, among them the compact catalog renderer, `get_artifact` and `list_artifacts`.
 - The recall source `repo`, a word scan of the first 200 files of the folder. Shared rooms get no recall any more.
 
 ### Added

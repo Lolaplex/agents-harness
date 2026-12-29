@@ -1272,13 +1272,6 @@ def _list_server_details(spec: dict[str, Any]) -> dict[str, Any]:
     return _run_session(spec, _list_sync, _list_async)
 
 
-def _list_server_tools(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    """Compatibility wrapper for callers that only need tool descriptors."""
-    details = _list_server_details(spec)
-    tools = details.get("tools")
-    return [tool for tool in tools if isinstance(tool, dict)] if isinstance(tools, list) else []
-
-
 def _discover(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     used: set[str] = set()

@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 ARTIFACT_MARKER = "__AGENTS_ARTIFACT__ "
-ARTIFACT_ID_RE = re.compile(r"^art_[0-9a-f]{16}$")
 ARTIFACT_INDEX_VERSION = 1
 DEFAULT_ARTIFACT_MAX_BYTES = 25 * 1024 * 1024
 
@@ -203,11 +202,6 @@ def _artifact_allowed_root_pairs(ws: Any) -> list[tuple[Path, Path]]:
             keys.add(key)
             out.append((raw, resolved))
     return out
-
-
-def artifact_allowed_roots(ws: Any) -> list[Path]:
-    """Resolved source roots permitted for file-artifact claims."""
-    return [resolved for _raw, resolved in _artifact_allowed_root_pairs(ws)]
 
 
 def _validate_source_path(path: str | Path, ws: Any) -> tuple[Path, Path]:
@@ -714,39 +708,6 @@ def extract_cli_artifacts(
             replacement = "[artifact rejected: invalid artifact envelope json]"
         out.append(replacement + ending)
     return "".join(out), refs
-
-
-def get_artifact(ws: Any, artifact_id: str) -> dict[str, Any] | None:
-    if not ARTIFACT_ID_RE.match(str(artifact_id or "")):
-        return None
-    try:
-        ref = _read_index(ws)["artifacts"].get(artifact_id)
-    except ArtifactError:
-        return None
-    return dict(ref) if isinstance(ref, dict) else None
-
-
-def list_artifacts(
-    ws: Any,
-    *,
-    session: str | None = None,
-    run: str | None = None,
-) -> list[dict[str, Any]]:
-    try:
-        rows = list(_read_index(ws)["artifacts"].values())
-    except ArtifactError:
-        return []
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        if session is not None and row.get("session") != session:
-            continue
-        if run is not None and row.get("run") != run:
-            continue
-        out.append(dict(row))
-    out.sort(key=lambda row: (str(row.get("created_at") or ""), str(row.get("id") or "")))
-    return out
 
 
 @contextmanager

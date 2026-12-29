@@ -40,7 +40,6 @@ TOOL_EVENT_LIMIT = 12
 
 _REF_TAG = re.compile(r"<ref\s+([^>]*?)\s*/?>", re.IGNORECASE)
 _PAGE_TAG = re.compile(r"<page\b[^>]*/>", re.IGNORECASE)
-_ATTR = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="([^"]*)"')
 _HEX = frozenset("0123456789abcdef")
 
 ContentBackend = Callable[..., Any]
@@ -182,13 +181,6 @@ def _cursor_for(session_id: str) -> dict[str, Any] | None:
     if session_id and session_id in _cursors:
         return _cursors[session_id]
     return _cursors.get("")
-
-
-def parse_ref_attrs(tag: str) -> dict[str, str]:
-    match = _REF_TAG.search(tag or "")
-    if not match:
-        return {}
-    return {key: value for key, value in _ATTR.findall(match.group(1))}
 
 
 def iter_refs(text: str) -> list[str]:

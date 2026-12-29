@@ -94,15 +94,6 @@ def module_is_mutator(mod: dict[str, Any]) -> bool:
     return classify_spec(mod) != READ_ONLY
 
 
-def call_is_read_only(mod: dict[str, Any], args: Any = None) -> bool:
-    """Per-command class when arguments name one. Otherwise the module class."""
-    if args is not None:
-        effects = call_effects(mod, args)
-        if effects is not None:
-            return effects == READ_ONLY
-    return module_is_read_only(mod)
-
-
 def call_is_mutator(mod: dict[str, Any], args: Any = None) -> bool:
     """Per-command class when arguments name one. Otherwise the module class.
 
