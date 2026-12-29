@@ -53,7 +53,7 @@ def test_the_end_survives_the_failover_and_reaches_the_chat(capsys):
         with pytest.raises(Exception) as caught:
             policy.complete(CompletionRequest(messages=[], model="m"))
         assert 3590 <= usage_limit(caught.value, now=NOW) - NOW <= 3600
-    assert loop._failure_text(caught.value, "used up", "half") == "half"
+    assert loop._failure_text(caught.value, 'HTTP 429: {"error": {"message": "used up"}}; again', "half") == "half"
     event = json.loads(capsys.readouterr().err.splitlines()[-1].partition(" ")[2])
     assert (event["type"], event["text"], event["resets_at"] > 0) == ("usage_limit", "used up", True)
     assert loop._failure_text(RuntimeError("boom"), "boom") == "Turn failed: boom"

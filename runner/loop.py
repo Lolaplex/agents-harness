@@ -1554,7 +1554,8 @@ def _failure_text(exc: Exception, message: str, partial: str = "") -> str:
     resets_at = usage_limit(exc)
     if resets_at is None:
         return partial or f"Turn failed: {message}"
-    emit_sideband("usage_limit", text=message[:500], resets_at=resets_at)
+    said = re.search(r'"message":\s*"((?:[^"\\]|\\.)+)"', message)
+    emit_sideband("usage_limit", text=(said.group(1) if said else message)[:300], resets_at=resets_at)
     return partial
 
 
