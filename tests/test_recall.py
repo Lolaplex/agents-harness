@@ -23,7 +23,6 @@ from runner.recall import (
     recall_enabled,
     recall_message,
     register_recall_provider,
-    search_repo,
 )
 
 
@@ -32,7 +31,6 @@ def _env(**extra: str) -> dict[str, str]:
         "AGENTS_RECALL",
         "AGENTS_RECALL_CMD",
         "AGENTS_RECALL_SOURCES",
-        "AGENTS_RECALL_ROOT",
         "AGENTS_RECALL_MAX_CHARS",
         "AGENTS_GIT_REPO",
         "AGENTS_HOST_DIR",
@@ -101,6 +99,12 @@ class RecallSwitch(unittest.TestCase):
             text = recall_message("Which port does the relay listen on?")
         self.assertIn("8741", text)
 
+    def test_a_shared_room_gets_no_recall(self):
+        register_recall_provider(lambda _request: [RecallHit(source="memory", text="private")])
+        with patch.dict(os.environ, _env(AGENTS_RECALL="1"), clear=True):
+            self.assertIn("private", recall_message("What is my address?"))
+            self.assertNotIn("private", recall_message("What is my address?", room_mode=True))
+
     def test_off_switch_beats_workspace_enabled(self):
         with TemporaryDirectory() as tmp:
             host = Host(dir=Path(tmp) / "host")
@@ -143,18 +147,3 @@ class RecallSwitch(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].text, "ochre")
         self.assertEqual(hits[0].source, "memory")
-
-    def test_repo_scan_is_bounded_and_skips_git(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "notes.md").write_text(
-                "The sandbox canary is ochre.\n", encoding="utf-8"
-            )
-            git_dir = root / ".git"
-            git_dir.mkdir()
-            (git_dir / "hidden.md").write_text("secret ochre token\n", encoding="utf-8")
-            hits = search_repo(RecallRequest(query="sandbox canary color", limit=5), root)
-        self.assertTrue(hits)
-        self.assertIn("ochre", hits[0].text)
-        self.assertNotIn("secret", hits[0].text)
-        self.assertEqual(hits[0].source, "repo")
