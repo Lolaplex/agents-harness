@@ -517,8 +517,8 @@ class TestFirstClassProviderManifests(unittest.TestCase):
                 self.assertEqual(row["model_env"], model_env)
                 self.assertEqual(row["label"], label)
                 self.assertIs(row["auto_discover"], True)
-                self.assertEqual(row["first_byte_sec"], 90)
-                self.assertEqual(row["idle_sec"], 20)
+                self.assertEqual(row["first_byte_sec"], 180 if name == "gemini" else 90)
+                self.assertEqual(row["idle_sec"], 120 if name == "gemini" else 20)
         self.assertEqual(
             by_name["anthropic"].get("headers"),
             {"anthropic-version": "2023-06-01"},

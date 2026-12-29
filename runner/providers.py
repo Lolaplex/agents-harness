@@ -571,11 +571,86 @@ def _limit_error(text: str) -> bool:
     return any(part in low for part in ("max_tokens", "max_completion_tokens", "in the completion", "in the output"))
 
 
+class _ThoughtTags:
+    """Takes ``<thought>…</thought>`` at the start of an answer apart, also
+    when a tag arrives in pieces. Later in the answer the tag is plain text."""
+
+    OPEN, CLOSE = "<thought>", "</thought>"
+
+    def __init__(self) -> None:
+        self.state = "start"
+        self.held = ""
+
+    def feed(self, piece: str, marked: bool = False) -> tuple[str, str]:
+        """``(thinking, answer)`` that ``piece`` completes."""
+        if marked:
+            return piece.replace(self.OPEN, "").replace(self.CLOSE, ""), ""
+        if self.state == "answer":
+            return "", piece
+        text = self.held + piece
+        self.held = ""
+        if self.state == "start":
+            head = text.lstrip()
+            if head.startswith(self.OPEN):
+                self.state, text = "thinking", head[len(self.OPEN):]
+            elif head.startswith(self.CLOSE):
+                self.state = "answer"
+                return "", head[len(self.CLOSE):]
+            elif self.OPEN.startswith(head) or self.CLOSE.startswith(head):
+                self.held = text
+                return "", ""
+            else:
+                self.state = "answer"
+                return "", text
+        thinking, closed, answer = text.partition(self.CLOSE)
+        if closed:
+            self.state = "answer"
+            return thinking, answer
+        for size in range(min(len(self.CLOSE) - 1, len(text)), 0, -1):
+            if self.CLOSE.startswith(text[-size:]):
+                self.held = text[-size:]
+                return text[:-size], ""
+        return text, ""
+
+    def rest(self) -> tuple[str, str]:
+        held, self.held = self.held, ""
+        return (held, "") if self.state == "thinking" else ("", held)
+
+
+def _is_google(url: str) -> bool:
+    return (urllib.parse.urlsplit(url).hostname or "").endswith("generativelanguage.googleapis.com")
+
+
+def _google_thinking(body: dict[str, Any], model: str) -> None:
+    """Say the thinking level the way Google reads it, and ask to see the
+    thinking. Unasked, Google stays silent until the thinking is over."""
+    reasoning = body.pop("reasoning", None)
+    if "extra_body" in body or "reasoning_effort" in body:
+        return
+    level = reasoning if isinstance(reasoning, dict) else {}
+    effort = str(level.get("effort") or "")
+    budgets = "gemini-2.5" in model
+    config: dict[str, Any] = {}
+    if level.get("enabled") is False:
+        if budgets:
+            config["thinking_budget"] = 128 if "pro" in model else 0
+        else:
+            config["thinking_level"] = "low"
+    else:
+        config["include_thoughts"] = True
+        if effort and budgets:
+            config["thinking_budget"] = {"low": 1024, "medium": 8192}.get(effort, 24576)
+        elif effort:
+            config["thinking_level"] = effort
+    body["extra_body"] = {"google": {"thinking_config": config}}
+
+
 def consume_sse(
     lines: Iterable[bytes | str],
     *,
     on_delta: Callable[[str], None] | None = None,
     on_thought: Callable[[str], None] | None = None,
+    thought_tags: bool = False,
 ) -> tuple[str, list[Any] | None, dict[str, Any]]:
     """Fold an OpenAI-compat SSE stream into text + tool_calls.
 
@@ -587,6 +662,16 @@ def consume_sse(
     usage_raw: dict[str, Any] | None = None
     finish = ""
     n = 0
+    tags = _ThoughtTags() if thought_tags else None
+
+    def take(thinking: str, answer: str) -> None:
+        if thinking and on_thought:
+            on_thought(thinking)
+        if answer:
+            text_parts.append(answer)
+            if on_delta:
+                on_delta(answer)
+
     for raw in lines:
         line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
         line = line.strip()
@@ -611,15 +696,18 @@ def consume_sse(
         if isinstance(reasoning, str) and reasoning and on_thought:
             on_thought(reasoning)
         piece = delta.get("content")
-        if piece:
-            text_parts.append(str(piece))
-            if on_delta:
-                on_delta(str(piece))
+        if piece and tags is not None:
+            google = (delta.get("extra_content") or {}).get("google") or {}
+            take(*tags.feed(str(piece), marked=google.get("thought") is True))
+        elif piece:
+            take("", str(piece))
         _accumulate_tool_calls(tools, delta.get("tool_calls"))
         msg = choice.get("message") or {}
         if msg.get("content") and not text_parts:
             text_parts.append(str(msg["content"]))
         _accumulate_tool_calls(tools, msg.get("tool_calls"))
+    if tags is not None:
+        take(*tags.rest())
     tool_list = [tools[i] for i in sorted(tools)] or None
     meta: dict[str, Any] = {"sse_chunks": n}
     if usage_raw is not None:
@@ -1034,6 +1122,10 @@ class OpenAICompatProvider:
         if _reasoning_mandatory_known(url, model) and _reasoning_disable_present(body):
             body = _strip_reasoning_disable(body)
 
+        google = _is_google(url)
+        if google:
+            _google_thinking(body, model)
+
         first_byte = float(
             self.manifest.get("first_byte_sec") or self.manifest.get("timeout_sec") or 90
         )
@@ -1057,6 +1149,7 @@ class OpenAICompatProvider:
                         _iter_sse_lines(resp, idle),
                         on_delta=req.on_delta,
                         on_thought=req.on_thought,
+                        thought_tags=google,
                     )
                     return CompletionResult(
                         text=text,
@@ -1102,6 +1195,10 @@ class OpenAICompatProvider:
                             )
                         attempt_body = next_body
                         continue
+                if google and e.code == 400 and "extra_body" in attempt_body and "think" in err.lower():
+                    # This model cannot think, or not at this level.
+                    attempt_body = {k: v for k, v in attempt_body.items() if k != "extra_body"}
+                    continue
                 if own_limit and "max_tokens" in attempt_body and (
                     e.code == 402 or (e.code == 400 and _limit_error(err))
                 ):

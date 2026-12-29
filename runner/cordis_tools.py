@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -297,16 +298,40 @@ def _validate_job_args(mod: dict[str, Any], job_args: Any) -> str:
     )
 
 
+def _powershell_line(line: str) -> str:
+    """``line`` for Windows PowerShell 5.1: it knows no ``&&``, and a quoted
+    program needs the call operator."""
+    parts, quote, start = [], "", 0
+    for index, char in enumerate(line):
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif line.startswith("&&", index) and index >= start:
+            parts.append(line[start:index].strip())
+            start = index + 2
+    parts.append(line[start:].strip())
+    parts = [f"& {part}" if part[:1] in ('"', "'") else part for part in parts]
+    out = parts.pop()
+    if not parts:
+        return out
+    while parts:
+        out = f"{parts.pop()}; if ($?) {{ {out}; }}"
+    return out
+
+
 def _terminal_run_argv(raw_cmd: Any) -> list[str]:
     """Shared tolerant shell-string/argv mapping for terminal run commands."""
     if isinstance(raw_cmd, str):
         cmd_str = raw_cmd.strip()
+        while sys.platform == "win32" and cmd_str.split(" ", 1)[0] in ("run", "--"):
+            cmd_str = cmd_str.partition(" ")[2].strip()
+        if sys.platform == "win32" and cmd_str:
+            # Splitting it like a Unix line would eat every backslash.
+            return ["run", "--", "powershell", "-NoProfile", "-Command", _powershell_line(cmd_str)]
         # If command uses shell features ($VAR, |, &&, ;, >, <, `), wrap in shell
         has_shell_chars = any(ch in cmd_str for ch in ("$", "|", "&&", ";", ">", "<", "`"))
         if has_shell_chars:
-            import sys
-            if sys.platform == "win32":
-                return ["run", "--", "powershell", "-NoProfile", "-Command", cmd_str]
             return ["run", "--", "sh", "-c", cmd_str]
         import shlex
         cmd_list = shlex.split(cmd_str)

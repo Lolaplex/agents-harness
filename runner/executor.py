@@ -397,15 +397,19 @@ def _try_inproc_terminal(
     if denial:
         return (1, "", denial)
 
+    # The same rule as the terminal's own command line.
+    outside = bool(str(env.get("AGENTS_WORKSPACE") or "").strip()) and not (
+        _lock_on() or str(env.get("AGENTS_WORKDIR_LOCK") or "").strip().lower() in ("1", "true", "yes", "on")
+    )
     command = getattr(args, "command", None)
     as_json = bool(getattr(args, "json", False))
 
     try:
         if command == "list":
-            payload = list_directory(root, args.path)
+            payload = list_directory(root, args.path, allow_outside=outside)
             text = format_list(payload)
         elif command == "read":
-            payload = read_file(root, args.path, offset=args.offset, limit=args.limit)
+            payload = read_file(root, args.path, offset=args.offset, limit=args.limit, allow_outside=outside)
             text = format_read(payload)
         elif command in ("grep", "search"):
             payload = grep_files(
@@ -416,20 +420,21 @@ def _try_inproc_terminal(
                 literal=args.literal,
                 ignore_case=args.ignore_case,
                 max_matches=args.max_matches,
+                allow_outside=outside,
             )
             text = format_grep(payload)
         elif command == "stat":
-            payload = stat_path(root, args.path)
+            payload = stat_path(root, args.path, allow_outside=outside)
             text = format_stat(payload)
         elif command == "write":
             if args.content is None:
                 return (2, "", "write requires exactly one of --content or --stdin")
-            payload = write_file(root, args.path, args.content, create_only=args.create_only)
+            payload = write_file(root, args.path, args.content, create_only=args.create_only, allow_outside=outside)
             text = format_write(payload)
         elif command == "edit":
             if args.old is None or args.new is None:
                 return (2, "", "edit requires --old and --new, or --stdin-json")
-            payload = edit_file(root, args.path, old=args.old, new=args.new, replace_all=args.replace_all)
+            payload = edit_file(root, args.path, old=args.old, new=args.new, replace_all=args.replace_all, allow_outside=outside)
             text = format_edit(payload)
         else:
             return None

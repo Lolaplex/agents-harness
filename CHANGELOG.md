@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `persona.send` Cordis module and CLI verb: sends one unspoofable persona message as a signed canonical A2A store envelope when the workspace store, Klanker lane, agents-wire, and host device key are available, with a workspace-inbox handoff fallback for standalone harness installs. `persona.inbox` now surfaces pending signed A2A messages beside legacy tasks without changing the existing `tasks` shape.
 
 ### Fixed
+- Google Gemini shows its thinking while it works, gets the chosen thinking level, and a long thinking pause no longer ends the turn. Before, nothing was visible until the answer was complete.
+- A command line on Windows keeps its backslashes, runs in PowerShell, and may use `&&`. Before, `C:\Users\me` arrived as `C:Usersme`.
+- In a workspace without a lock the file tools reach folders outside of it.
 - The default output limit is 32000 tokens instead of 4096, so a larger file fits into one tool call. A model that allows less, or an account with little credit, gets a second try with less.
 
 ### Removed
