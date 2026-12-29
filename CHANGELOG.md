@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The recall source `repo`, a word scan of the first 200 files of the folder. Shared rooms get no recall any more.
 
 ### Added
+- A used-up quota or budget of a model is an event of its own (`usage_limit` with the reset time when the provider names one) instead of a sentence in the answer.
 - The rules of the lead name the parameters for handing out and continuing work. Real models guessed them, failed and did everything alone.
 - Every schedule can be paused (`"paused": true` in its manifest), fixed-text reminders too. Before, only routines could.
 - Terminal commands take `cwd`, a folder inside the workspace. The git rules and the question to the person look at the command and folder that really run.
