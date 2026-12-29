@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The rules of the lead name the parameters for handing out and continuing work. Real models guessed them, failed and did everything alone.
 - Every schedule can be paused (`"paused": true` in its manifest), fixed-text reminders too. Before, only routines could.
 - Terminal commands take `cwd`, a folder inside the workspace. The git rules and the question to the person look at the command and folder that really run.
 - An answer that reaches the output limit is continued and joined to one answer. Before, the turn ended silently in the middle, and a half tool call was tried or lost.
