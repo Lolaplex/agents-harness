@@ -56,6 +56,36 @@ class FailoverExhaustedError(RuntimeError):
         super().__init__("all providers exhausted: " + "; ".join(self.failures))
 
 
+def usage_limit(exc: BaseException, *, now: float | None = None) -> float | None:
+    """When the used-up quota behind ``exc`` is back, in epoch seconds.
+
+    0 when the provider does not say, ``None`` when ``exc`` is no usage limit.
+    """
+    now = time.time() if now is None else now
+    info = classify_error(exc)
+    text = "\n".join(str(item) for item in _exception_chain(exc))
+    cooling = re.search(r"cooldown active for (\d+)s", text)
+    if not (info.quota or info.status == 402 or cooling):
+        return None
+    if info.retry_after is not None:
+        return now + info.retry_after
+    for item in _exception_chain(exc):
+        headers = getattr(item, "headers", None)
+        raw = headers.get("X-RateLimit-Reset") if headers is not None else None
+        try:
+            reset = float(raw or 0)
+        except ValueError:
+            continue
+        # Epoch milliseconds, epoch seconds, or seconds from now.
+        reset = reset / 1000 if reset > 1e11 else reset if reset > 1e9 else now + reset if reset > 0 else 0
+        if reset > now:
+            return reset
+    delay = re.search(r'"retryDelay":\s*"(\d+(?:\.\d+)?)s"', text)
+    if delay:
+        return now + float(delay.group(1))
+    return now + int(cooling.group(1)) if cooling else 0.0
+
+
 def parse_retry_after(raw: Any, *, now: datetime | None = None) -> float | None:
     """Parse Retry-After delta-seconds or HTTP-date into non-negative seconds."""
     text = str(raw or "").strip()
@@ -401,6 +431,7 @@ class FailoverPolicy:
 
     def complete(self, req: CompletionRequest) -> CompletionResult:
         failures: list[str] = []
+        last_error: Exception | None = None
 
         for index, target in enumerate(self.targets):
             try:
@@ -445,6 +476,7 @@ class FailoverPolicy:
                     return result
                 except Exception as exc:
                     info = classify_error(exc)
+                    last_error = exc
                     if not info.retryable:
                         raise
                     if not self.enabled and info.retry_after is None:
@@ -494,7 +526,7 @@ class FailoverPolicy:
                     cooldown_sec=cooldown,
                 )
 
-        raise FailoverExhaustedError(failures or ["no provider attempt was made"])
+        raise FailoverExhaustedError(failures or ["no provider attempt was made"]) from last_error
 
 
 def clear_cooldowns() -> None:

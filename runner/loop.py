@@ -27,7 +27,7 @@ from .cordis_tools import is_cordis_tool, receipt_for, run_cordis_tool
 from .fence import FENCE_SYSTEM_NOTE, HarnessError, HarnessMessage, fence_untrusted, present_tool_result
 from .delivery import ReactionDeltaSink, bind_delivery, emit_sideband
 from .executor import execute_job, list_schedules
-from .failover import FailoverPolicy
+from .failover import FailoverPolicy, usage_limit
 from .modules import (
     find_module,
     list_modules,
@@ -1548,6 +1548,17 @@ def _history_has_tools(
     return any(getattr(event, "type", "") == "tool_call" for event in tail)
 
 
+def _failure_text(exc: Exception, message: str, partial: str = "") -> str:
+    """What the chat shows for a failed turn. A used-up quota is an event of
+    its own, so the client can offer to go on when it is back."""
+    resets_at = usage_limit(exc)
+    if resets_at is None:
+        return partial or f"Turn failed: {message}"
+    said = re.search(r'"message":\s*"((?:[^"\\]|\\.)+)"', message)
+    emit_sideband("usage_limit", text=(said.group(1) if said else message)[:300], resets_at=resets_at)
+    return partial
+
+
 def _reasoning_extra(level: str) -> dict[str, Any]:
     """Per-turn reasoning override for provider request bodies.
 
@@ -2233,7 +2244,7 @@ def _completion_turn(
     except Exception as e:
         err_msg = str(e).strip() or e.__class__.__name__
         print(f"Turn error: {err_msg}", file=sys.stderr)
-        emit(f"Turn failed: {err_msg}")
+        emit(_failure_text(e, err_msg))
         _emit_trailer(
             emit,
             session=session,
@@ -2414,8 +2425,7 @@ def _completion_turn(
         except Exception as e:
             err_msg = str(e).strip() or e.__class__.__name__
             print(f"Turn error: {err_msg}", file=sys.stderr)
-            fallback = last_scratch or f"Turn failed: {err_msg}"
-            emit(fallback)
+            emit(_failure_text(e, err_msg, last_scratch))
             _emit_trailer(
                 emit,
                 session=session,
@@ -2472,8 +2482,7 @@ def _completion_turn(
         except Exception as e:
             err_msg = str(e).strip() or e.__class__.__name__
             print(f"Turn error: {err_msg}", file=sys.stderr)
-            fallback = last_scratch or f"Turn failed: {err_msg}"
-            emit(fallback)
+            emit(_failure_text(e, err_msg, last_scratch))
             _emit_trailer(
                 emit,
                 session=session,
