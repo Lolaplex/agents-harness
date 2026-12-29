@@ -10,10 +10,10 @@ from runner import memory_rules as mr
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    mr._cache.clear()
+    mr.clear_cache()
     monkeypatch.delenv("AGENTS_MEMORY_RULES", raising=False)
     yield
-    mr._cache.clear()
+    mr.clear_cache()
 
 
 def test_disabled_env(monkeypatch):

@@ -17,6 +17,7 @@ from runner.retrieve import (
     content_sha256,
     read_content,
     remember_content,
+    reset_content_state,
     tool_history_block,
 )
 
@@ -30,12 +31,14 @@ def _call(name: str, arguments: dict) -> str:
 
 class TestRetrieve(unittest.TestCase):
     def setUp(self) -> None:
+        reset_content_state()
         self._tmpdir = tempfile.TemporaryDirectory()
         self._env = patch.dict(os.environ, {"AGENTS_CONTENT_DIR": self._tmpdir.name}, clear=False)
         self._env.start()
 
     def tearDown(self) -> None:
         self._env.stop()
+        reset_content_state()
         self._tmpdir.cleanup()
 
     def test_fake_backend_pages_a_body(self) -> None:
@@ -214,6 +217,12 @@ class TestRetrieve(unittest.TestCase):
 class TestTracesReadContentShape(unittest.TestCase):
     """Optional. The harness backend is a lambda; production code does not import traces."""
 
+    def setUp(self) -> None:
+        reset_content_state()
+
+    def tearDown(self) -> None:
+        reset_content_state()
+
     def test_real_read_content_round_trip(self) -> None:
         from agents_traces.assemble import record_message
         from agents_traces.content import content_sha256 as traces_sha
@@ -245,9 +254,13 @@ class TestTracesReadContentShape(unittest.TestCase):
 
 
 class TestRemember(unittest.TestCase):
+    def tearDown(self) -> None:
+        reset_content_state()
+
     def test_ref_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"AGENTS_CONTENT_DIR": tmp}, clear=False):
+                reset_content_state()
                 ref = remember_content("hello", session_id="ses_r")
                 self.assertIn('truncated="1"', ref)
                 digest = ref.split('digest="', 1)[1].split('"', 1)[0]

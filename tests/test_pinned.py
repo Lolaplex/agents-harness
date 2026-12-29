@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from runner.cordis_tools import _arguments_to_argv
-from runner.helpjson import _HELP_CACHE, with_discovered_commands
+from runner.helpjson import clear_help_cache, with_discovered_commands
 from runner.modules import find_module
 from runner.pinned import (
     CLIP_MARKER,
@@ -41,11 +41,11 @@ EXPECTED_ARGV = {
 
 class TestPinnedBlock(unittest.TestCase):
     def setUp(self) -> None:
-        _HELP_CACHE.clear()
+        clear_help_cache()
         os.environ.pop("AGENTS_PINNED_VERBS", None)
 
     def tearDown(self) -> None:
-        _HELP_CACHE.clear()
+        clear_help_cache()
         os.environ.pop("AGENTS_PINNED_VERBS", None)
 
     @unittest.skipUnless(_terminal_ready(), "agents-terminal with write/edit is not installed")

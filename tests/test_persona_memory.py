@@ -63,7 +63,7 @@ class TestPersonaMemory(unittest.TestCase):
 
     def test_merged_rules_block(self):
         self._persona("cos", "private")
-        memory_rules._cache.clear()
+        memory_rules.clear_cache()
         shared = "<memory_rules>\n- shared-rule\n</memory_rules>"
         private = "<memory_rules>\n- private-rule\n</memory_rules>"
         calls = []
@@ -86,18 +86,18 @@ class TestPersonaMemory(unittest.TestCase):
         self.assertIn("private memory", block)
         self.assertIsNone(calls[0])
         self.assertEqual(calls[1]["AGENTS_MEMORY_PATH"], str(self.ws.personas / "cos" / "memory"))
-        memory_rules._cache.clear()
+        memory_rules.clear_cache()
 
     def test_shared_persona_no_second_block(self):
         self._persona("ops")
-        memory_rules._cache.clear()
+        memory_rules.clear_cache()
         with patch.dict(os.environ, {"AGENTS_PERSONA": "ops"}):
             with patch.object(memory_rules, "_via_import", return_value="<memory_rules>\n- s\n</memory_rules>"):
                 with patch.object(memory_rules, "_via_cli", return_value="<memory_rules>\n- s\n</memory_rules>"):
                     block = memory_rules.memory_rules_prompt_block("p", workspace=self.ws)
         self.assertIn("shared" if "shared" in block else "- s", block)
         self.assertNotIn("private memory", block)
-        memory_rules._cache.clear()
+        memory_rules.clear_cache()
 
     def test_delegate_env_gets_private_root(self):
         self._persona("cos", "private")

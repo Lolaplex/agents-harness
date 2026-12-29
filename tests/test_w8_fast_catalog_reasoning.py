@@ -257,7 +257,7 @@ class TestW8CatalogSnapshot(unittest.TestCase):
             real_run = helpjson.subprocess.run
             with patch.dict(os.environ, env, clear=False):
                 catalog.reset_cache()
-                helpjson._HELP_CACHE.clear()
+                helpjson.clear_help_cache()
                 empty_package_catalog = root / "empty-package-catalog"
                 empty_package_catalog.mkdir()
                 with patch.object(modules, "_AUTO_PKGS", ()), patch.object(
@@ -271,7 +271,7 @@ class TestW8CatalogSnapshot(unittest.TestCase):
                     self.assertTrue(catalog.catalog_cache_path().is_file())
 
                     catalog.reset_cache()
-                    helpjson._HELP_CACHE.clear()
+                    helpjson.clear_help_cache()
                     run.reset_mock()
                     rows = list_modules()
                     block = pinned_verbs_prompt_block()
@@ -290,7 +290,7 @@ class TestW8CatalogSnapshot(unittest.TestCase):
                     row = next(row for row in rows if row["name"] == "mcp.w8probe")
                     self.assertEqual(row["rests_on"], "w8 cache probe invalidated")
         catalog.reset_cache()
-        helpjson._HELP_CACHE.clear()
+        helpjson.clear_help_cache()
 
     def test_trusted_help_json_instructions_survive_warm_catalog_snapshot(self):
         instructions = "Use probe search before opening raw endpoints."
@@ -325,7 +325,7 @@ class TestW8CatalogSnapshot(unittest.TestCase):
             real_run = helpjson.subprocess.run
             with patch.dict(os.environ, env, clear=False):
                 catalog.reset_cache()
-                helpjson._HELP_CACHE.clear()
+                helpjson.clear_help_cache()
                 with patch.object(modules, "_AUTO_PKGS", ()), patch.object(
                     modules, "MODULES_DIR", package_dir
                 ), patch(
@@ -339,7 +339,7 @@ class TestW8CatalogSnapshot(unittest.TestCase):
                     self.assertTrue(catalog.catalog_cache_path().is_file())
 
                     catalog.reset_cache()
-                    helpjson._HELP_CACHE.clear()
+                    helpjson.clear_help_cache()
                     run.reset_mock()
                     rows = list_modules()
                     row = next(row for row in rows if row["name"] == "mcp.w8trusted")
@@ -347,7 +347,7 @@ class TestW8CatalogSnapshot(unittest.TestCase):
                     self.assertEqual(row["agent_instructions"], instructions)
                     self.assertTrue(row["agent_instructions_trusted"])
         catalog.reset_cache()
-        helpjson._HELP_CACHE.clear()
+        helpjson.clear_help_cache()
 
     def test_agent_instructions_survive_warm_catalog_snapshot(self):
         from agents_workspace import Host

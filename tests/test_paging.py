@@ -9,18 +9,20 @@ import unittest
 from unittest.mock import patch
 
 from runner.cordis_tools import handle_cordis_tool
-from runner.retrieve import annotate_clip, read_content
+from runner.retrieve import annotate_clip, read_content, reset_content_state
 from runner.settings import bool_setting, int_setting
 
 
 class TestPaging(unittest.TestCase):
     def setUp(self) -> None:
+        reset_content_state()
         self._tmp = tempfile.TemporaryDirectory()
         self._env = patch.dict(os.environ, {"AGENTS_CONTENT_DIR": self._tmp.name}, clear=False)
         self._env.start()
 
     def tearDown(self) -> None:
         self._env.stop()
+        reset_content_state()
         self._tmp.cleanup()
 
     def test_prefix_page_continues_without_a_digest(self) -> None:

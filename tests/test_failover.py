@@ -5,7 +5,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from runner.failover import FailoverExhaustedError, FailoverPolicy, _DEFAULT_COOLDOWNS
+from runner.failover import FailoverExhaustedError, FailoverPolicy, clear_cooldowns
 from runner.providers import CompletionRequest, CompletionResult
 
 
@@ -139,7 +139,7 @@ class TestFailoverPolicy(unittest.TestCase):
     def test_loop_complete_once_resolves_env_fallback_and_emits_sideband(self):
         from runner.loop import _complete_once
 
-        _DEFAULT_COOLDOWNS.clear()
+        clear_cooldowns()
         primary = SequenceProvider("primary", [_http_error(429)])
         secondary = SequenceProvider("backup", ["backup-ok"])
         env = {"AGENTS_FALLBACK_PROVIDERS": "backup:backup-model"}

@@ -140,3 +140,7 @@ def memory_rules_prompt_block(project: str = "", workspace=None) -> str:
             + private
         )
     return "\n\n".join(chunks)
+
+
+def clear_cache() -> None:
+    _cache.clear()

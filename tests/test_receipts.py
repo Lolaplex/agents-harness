@@ -23,6 +23,7 @@ from runner.receipts import (
     make_receipt,
     register_final_check,
 )
+from runner.retrieve import reset_content_state
 
 
 MEMORY_RECEIPT = {
@@ -150,6 +151,7 @@ class TestReceiptPayload(unittest.TestCase):
 class TestReceiptLoop(unittest.TestCase):
     def tearDown(self) -> None:
         clear_final_check()
+        reset_content_state()
 
     def _run(self, provider, extra_env: dict | None = None) -> tuple[int, str, str, list]:
         seen: list[CompletionRequest] = []

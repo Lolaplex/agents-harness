@@ -527,3 +527,9 @@ class FailoverPolicy:
                 )
 
         raise FailoverExhaustedError(failures or ["no provider attempt was made"]) from last_error
+
+
+def clear_cooldowns() -> None:
+    """Test hook: clear process-local provider cooldown state."""
+    with _DEFAULT_LOCK:
+        _DEFAULT_COOLDOWNS.clear()

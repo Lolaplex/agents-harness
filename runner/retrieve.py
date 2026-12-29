@@ -68,6 +68,14 @@ def clear_content_backend() -> None:
     register_content_backend(None)
 
 
+def reset_content_state() -> None:
+    """Drop the in-process backend and memory store. Disk files are left as-is."""
+    global _backend
+    _backend = None
+    _memory.clear()
+    _cursors.clear()
+
+
 def content_sha256(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
