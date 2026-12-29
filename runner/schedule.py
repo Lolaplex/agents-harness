@@ -1029,20 +1029,6 @@ def _join_and_finalize(
     return ran
 
 
-_background_guard = threading.Lock()
-_background_ticks: List[threading.Thread] = []
-
-
-def wait_for_background_ticks() -> None:
-    """Join jobs started by ``tick(wait=False)``."""
-    with _background_guard:
-        pending = list(_background_ticks)
-    for thread in pending:
-        thread.join()
-    with _background_guard:
-        _background_ticks[:] = [thread for thread in _background_ticks if thread.is_alive()]
-
-
 def _claimed_pending(claimed: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for item in claimed:
@@ -1075,8 +1061,6 @@ def _tick_body(now: datetime, ws: "Workspace", *, wait: bool = True) -> List[Dic
 
         finisher = threading.Thread(target=_finish, name="tick-finalize")
         finisher.start()
-        with _background_guard:
-            _background_ticks.append(finisher)
         return skipped + _claimed_pending(claimed)
     ran = _join_and_finalize(claimed, results, threads, ws)
     return skipped + ran

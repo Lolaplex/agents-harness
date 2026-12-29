@@ -392,10 +392,6 @@ def cached_catalog_modules(
 COMPACT_SUMMARY_MAX_CHARS = 4000
 _COMPACT_DOMAIN_VERB_LIMIT = 12
 _COMPACT_VERB_CHARS = 220
-_COMPACT_HEADER = (
-    "Capability index (summary only; use list_catalog for full rows and "
-    "load_schema for exact parameters):"
-)
 _COMPACT_CLIPPED = "[catalog summary clipped: use list_catalog for the full catalog]"
 CAPABILITY_INSTRUCTIONS_MAX_CHARS = 2200
 CAPABILITY_DOMAIN_INSTRUCTIONS_MAX_CHARS = 1100
@@ -631,48 +627,3 @@ def compact_catalog_rows(
     if size(kept) <= max_chars:
         return kept
     return [clipped]
-
-
-def render_compact_catalog_summary(
-    catalog: Iterable[dict[str, Any]],
-    *,
-    max_chars: int = COMPACT_SUMMARY_MAX_CHARS,
-) -> str:
-    """Render the progressive-disclosure capability index.
-
-    The full catalog remains available through ``list_catalog`` and every exact
-    parameter schema through ``load_schema``; the prompt only carries domain
-    names and representative verbs. Output is bounded to ``max_chars`` so a
-    large MCP fleet cannot crowd out the reasoning prefix.
-    """
-    grouped = _group_catalog(catalog)
-    if not grouped or max_chars <= 0:
-        return ""
-    lines = [_COMPACT_HEADER]
-    for domain, verbs in grouped.items():
-        lines.append(
-            f'{domain} ({len(verbs)} verbs): {_compact_verb_text(verbs)} — '
-            f'call list_catalog("{domain}") for schemas'
-        )
-
-    def build(domain_lines: list[str], clipped: bool) -> str:
-        parts = [lines[0], *domain_lines]
-        if clipped:
-            parts.append(_COMPACT_CLIPPED)
-        return "\n".join(parts)
-
-    domain_lines = lines[1:]
-    text = build(domain_lines, False)
-    if len(text) <= max_chars:
-        return text
-    kept = list(domain_lines)
-    while kept:
-        kept.pop()
-        text = build(kept, True)
-        if len(text) <= max_chars:
-            return text
-    text = build([], True)
-    if len(text) <= max_chars:
-        return text
-    room = max(0, max_chars - len(_COMPACT_CLIPPED) - 1)
-    return text[:room].rstrip() + "\n" + _COMPACT_CLIPPED

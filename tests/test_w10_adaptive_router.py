@@ -16,7 +16,6 @@ from runner.catalog import (
     COMPACT_SUMMARY_MAX_CHARS,
     compact_catalog_rows,
     render_capability_instructions,
-    render_compact_catalog_summary,
 )
 from runner.cordis_tools import run_cordis_tool
 from runner.delivery import SIDEBAND_PREFIX
@@ -355,14 +354,11 @@ class TestFastTierPrompt(unittest.TestCase):
             for active in patches:
                 active.stop()
 
-        summary = render_compact_catalog_summary(rows)
         compact_rows = compact_catalog_rows(rows)
         compact_row_chars = sum(len(domain) + len(text) + 2 for domain, text in compact_rows)
         self.assertGreater(len(full_system), 50000)
         self.assertLess(len(compact_system), len(full_system) * 0.25)
-        self.assertLessEqual(len(summary), COMPACT_SUMMARY_MAX_CHARS)
         self.assertLessEqual(compact_row_chars, COMPACT_SUMMARY_MAX_CHARS)
-        self.assertIn("summary only", summary)
         self.assertIn("list_catalog", compact_system)
         self.assertNotIn("Long schema-facing description for tool 212", compact_system)
 

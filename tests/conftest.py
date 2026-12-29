@@ -17,3 +17,15 @@ def _agents_env_snapshot():
     for key in [k for k in os.environ if k.startswith("AGENTS_")]:
         os.environ.pop(key, None)
     os.environ.update(saved)
+
+@pytest.fixture(autouse=True)
+def _content_state_reset():
+    from runner import retrieve
+
+    retrieve.register_content_backend(None)
+    retrieve._memory.clear()
+    retrieve._cursors.clear()
+    yield
+    retrieve.register_content_backend(None)
+    retrieve._memory.clear()
+    retrieve._cursors.clear()

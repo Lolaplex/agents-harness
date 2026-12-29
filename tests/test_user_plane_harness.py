@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from runner.memory_rules import clear_cache
+from runner import memory_rules
 from runner.skills import skill_dirs
 from runner.user_profile import (
     format_speaker_profile_block,
@@ -42,8 +42,8 @@ class UserPlaneHarnessCase(unittest.TestCase):
         for key in _ENV_KEYS:
             os.environ.pop(key, None)
         os.environ["AGENTS_HOST_DIR"] = str(self.host_dir)
-        clear_cache()
-        self.addCleanup(clear_cache)
+        memory_rules._cache.clear()
+        self.addCleanup(memory_rules._cache.clear)
 
     def make_ws(self, ws_id: str = "demo", *, shared: bool = False):
         ws = self.host.create(ws_id, env=os.environ)

@@ -453,16 +453,3 @@ def openai_tools(
         return []
     # When overlay lists specific module names, still expose the Cordis tools.
     return tools
-
-
-def modules_for_system_prompt(modules: List[Dict[str, Any]] | None = None) -> str:
-    """Short catalog the completions endpoint can see. No execution."""
-    rows = modules if modules is not None else list_modules()
-    if not rows:
-        return ""
-    lines = ["Available Cordis job modules (call later or via harness --call):"]
-    for m in rows:
-        lines.append(
-            f"- {m['name']} kind={m['kind']} when={m['when']} verb={m['verb']}"
-        )
-    return "\n".join(lines)

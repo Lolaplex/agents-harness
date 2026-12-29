@@ -49,10 +49,6 @@ def clean_agent_instructions(value: Any) -> str:
     return text
 
 
-def clear_help_cache() -> None:
-    _HELP_CACHE.clear()
-
-
 def _norm_effects(value: str) -> str:
     token = value.strip().lower().replace("_", "-")
     if token in (READ_ONLY, "readonly"):

@@ -16,14 +16,11 @@ from unittest.mock import patch
 from agents_workspace import Host
 
 from runner.artifacts import (
-    ARTIFACT_ID_RE,
     ARTIFACT_MARKER,
     ArtifactError,
     artifact_context,
     artifact_index_path,
     extract_cli_artifacts,
-    get_artifact,
-    list_artifacts,
     register_artifact_bytes,
     register_artifact_file,
     store_upload,
@@ -35,6 +32,7 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fixture-png-bytes"
 
 
 def _host_ws(tmp: str, ws_id: str = "alpha"):
+    tmp = str(Path(tmp).resolve())
     host = Host(dir=Path(tmp) / "host")
     ws = host.create(ws_id)
     (ws.dir / "work").mkdir(parents=True, exist_ok=True)
@@ -51,6 +49,16 @@ def _write_png(path: Path) -> Path:
     return path
 
 
+def _artifact_rows(ws, *, session: str | None = None) -> list[dict]:
+    path = artifact_index_path(ws)
+    if not path.is_file():
+        return []
+    rows = list(json.loads(path.read_text(encoding="utf-8"))["artifacts"].values())
+    if session is not None:
+        rows = [row for row in rows if row.get("session") == session]
+    return rows
+
+
 class TestArtifactStore(unittest.TestCase):
     def test_a_sent_file_is_stored_in_pieces_without_the_cap(self):
         with tempfile.TemporaryDirectory() as tmp, \
@@ -63,7 +71,8 @@ class TestArtifactStore(unittest.TestCase):
                 ("Plan März.pdf", "application/pdf", 209, "upload", "ses_1"))
             self.assertEqual((ws.dir / ref["rel_path"]).read_bytes(), b"".join(pieces))
             self.assertEqual(ref["sha256"], hashlib.sha256(b"".join(pieces)).hexdigest())
-            self.assertEqual(get_artifact(ws, ref["id"])["name"], "Plan März.pdf")
+            index = json.loads(artifact_index_path(ws).read_text(encoding="utf-8"))
+            self.assertEqual(index["artifacts"][ref["id"]]["name"], "Plan März.pdf")
 
     def test_a_broken_off_upload_leaves_nothing(self):
         def broken():
@@ -76,7 +85,7 @@ class TestArtifactStore(unittest.TestCase):
                 store_upload(broken(), ws=ws, name="a.txt")
             with self.assertRaises(ArtifactError):
                 store_upload(iter([]), ws=ws, name="a.txt")
-            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(_artifact_rows(ws), [])
             self.assertEqual(list((ws.dir / "artifacts" / "files").iterdir()), [])
 
     def test_valid_screenshot_file_registers_exact_ref_shape(self):
@@ -94,7 +103,7 @@ class TestArtifactStore(unittest.TestCase):
                 run="run_test",
             )
 
-            self.assertRegex(ref["id"], ARTIFACT_ID_RE)
+            self.assertRegex(ref["id"], r"^art_[0-9a-f]{16}$")
             self.assertEqual(ref["rel_path"], f"artifacts/files/{ref['id']}.png")
             self.assertEqual(ref["name"], "shot.png")
             self.assertEqual(ref["mime"], "image/png")
@@ -111,9 +120,9 @@ class TestArtifactStore(unittest.TestCase):
             index = json.loads(artifact_index_path(ws).read_text(encoding="utf-8"))
             self.assertEqual(index["version"], 1)
             self.assertIn(ref["id"], index["artifacts"])
-            self.assertEqual(get_artifact(ws, ref["id"])["sha256"], ref["sha256"])
-            self.assertEqual(list_artifacts(ws, session="ses_test")[0]["id"], ref["id"])
-            self.assertEqual(list_artifacts(ws, session="other"), [])
+            self.assertEqual(index["artifacts"][ref["id"]]["sha256"], ref["sha256"])
+            self.assertEqual(_artifact_rows(ws, session="ses_test")[0]["id"], ref["id"])
+            self.assertEqual(_artifact_rows(ws, session="other"), [])
 
     def test_register_bytes_decodes_base64_and_stores_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,7 +160,7 @@ class TestArtifactStore(unittest.TestCase):
             outside = _write_png(Path(tmp) / "outside.png")
             with self.assertRaisesRegex(ArtifactError, "outside allowed artifact roots"):
                 register_artifact_file(outside, ws=ws)
-            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(_artifact_rows(ws), [])
 
     def test_path_traversal_outside_workspace_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,7 +170,7 @@ class TestArtifactStore(unittest.TestCase):
             traversal = Path(str(ws.dir / "work") + os.sep + ".." + os.sep + ".." + os.sep + "outside.png")
             with self.assertRaisesRegex(ArtifactError, "outside allowed artifact roots"):
                 register_artifact_file(traversal, ws=ws)
-            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(_artifact_rows(ws), [])
 
     def test_denied_paths_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,7 +179,7 @@ class TestArtifactStore(unittest.TestCase):
             denied.write_bytes(PNG_BYTES)
             with self.assertRaisesRegex(ArtifactError, "denied"):
                 register_artifact_file(denied, ws=ws)
-            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(_artifact_rows(ws), [])
 
     def test_size_cap_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,7 +191,7 @@ class TestArtifactStore(unittest.TestCase):
                     register_artifact_file(big, ws=ws)
                 with self.assertRaisesRegex(ArtifactError, "size cap"):
                     register_artifact_bytes(b"x" * 32, ws=ws)
-            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(_artifact_rows(ws), [])
 
     def test_cross_workspace_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -193,7 +202,7 @@ class TestArtifactStore(unittest.TestCase):
             foreign = _write_png(ws_b.dir / "work" / "foreign.png")
             with self.assertRaisesRegex(ArtifactError, "outside allowed artifact roots"):
                 register_artifact_file(foreign, ws=ws_a)
-            self.assertEqual(list_artifacts(ws_a), [])
+            self.assertEqual(_artifact_rows(ws_a), [])
 
     def test_symlink_escape_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,7 +215,7 @@ class TestArtifactStore(unittest.TestCase):
                 self.skipTest(f"symlink unavailable: {exc}")
             with self.assertRaisesRegex(ArtifactError, "symlink escape"):
                 register_artifact_file(link, ws=ws)
-            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(_artifact_rows(ws), [])
 
     def test_index_writes_are_atomic_and_thread_safe(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -230,7 +239,7 @@ class TestArtifactStore(unittest.TestCase):
             for thread in threads:
                 thread.join()
             self.assertEqual(errors, [])
-            rows = list_artifacts(ws)
+            rows = _artifact_rows(ws)
             self.assertEqual(len(rows), 8)
             index = json.loads(artifact_index_path(ws).read_text(encoding="utf-8"))
             self.assertEqual(index["version"], 1)
@@ -291,7 +300,7 @@ class TestCliArtifactEnvelope(unittest.TestCase):
             self.assertEqual(cleaned.count("[artifact rejected:"), 3)
             self.assertIn("missing path", cleaned)
             self.assertIn("outside allowed artifact roots", cleaned)
-            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(_artifact_rows(ws), [])
 
     def test_executor_extracts_cli_stdout_artifact(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -402,7 +411,7 @@ class TestMcpArtifactContent(unittest.TestCase):
                 text = _content_text(result)
             self.assertIn("[artifact rejected: invalid base64 artifact data]", text)
             self.assertEqual(getattr(text, "artifacts", []), [])
-            self.assertEqual(list_artifacts(ws), [])
+            self.assertEqual(_artifact_rows(ws), [])
 
 
 if __name__ == "__main__":

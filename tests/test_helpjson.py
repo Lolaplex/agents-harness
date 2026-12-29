@@ -13,11 +13,11 @@ from unittest.mock import patch
 from runner.approval import call_is_mutator, gate_module, module_is_mutator, module_is_read_only, needs_approval
 from runner.cordis_tools import _arguments_to_argv, handle_cordis_tool
 from runner.helpjson import (
+    _HELP_CACHE,
     MUTATING,
     READ_ONLY,
     call_effects,
     classify_spec,
-    clear_help_cache,
     declared_argv,
     with_discovered_commands,
 )
@@ -218,7 +218,7 @@ class TestClassify(unittest.TestCase):
         self.assertTrue(rows[0]["readOnlyHint"])
 
     def test_help_json_discovery_merges_commands(self) -> None:
-        clear_help_cache()
+        _HELP_CACHE.clear()
         doc = {
             "commands": {
                 "list": {"side_effects": "read-only", "mutates": False},
@@ -242,7 +242,7 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(call_effects(merged, {"argv": ["list"]}), READ_ONLY)
         self.assertEqual(call_effects(merged, {"argv": ["run", "--", "x"]}), MUTATING)
         self.assertTrue(call_is_mutator(mod, {"argv": ["list"]}))
-        clear_help_cache()
+        _HELP_CACHE.clear()
         with patch("runner.helpjson.subprocess.run", side_effect=OSError("missing")):
             self.assertIs(with_discovered_commands(mod), mod)
 
@@ -263,13 +263,13 @@ class TestClassify(unittest.TestCase):
             "commands_from": "help-json",
             "mutates": True,
         }
-        clear_help_cache()
+        _HELP_CACHE.clear()
         with patch("runner.helpjson.subprocess.run", return_value=Proc()):
             untrusted = with_discovered_commands(mod)
         self.assertNotIn("agent_instructions", untrusted)
         self.assertNotIn("agent_instructions_trusted", untrusted)
 
-        clear_help_cache()
+        _HELP_CACHE.clear()
         with patch("runner.helpjson.subprocess.run", return_value=Proc()):
             trusted = with_discovered_commands(mod, instructions_trusted=True)
         self.assertEqual(
@@ -277,10 +277,10 @@ class TestClassify(unittest.TestCase):
             "Use search before opening raw endpoints.",
         )
         self.assertTrue(trusted["agent_instructions_trusted"])
-        clear_help_cache()
+        _HELP_CACHE.clear()
 
     def test_call_job_gates_discovered_commands(self) -> None:
-        clear_help_cache()
+        _HELP_CACHE.clear()
         doc = {
             "commands": {
                 "list": {"side_effects": "read-only"},
@@ -347,7 +347,7 @@ class TestClassify(unittest.TestCase):
                         )
                     blocked.assert_not_called()
                     self.assertTrue(denied.startswith("Denied:"))
-        clear_help_cache()
+        _HELP_CACHE.clear()
 
 
 NESTED = {

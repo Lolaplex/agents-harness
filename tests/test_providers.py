@@ -11,7 +11,6 @@ from runner.providers import (
     PROVIDERS_DIR,
     CompletionRequest,
     OpenAICompatProvider,
-    _hoist_system,
     consume_sse,
     fetch_openai_compat_models,
     get_provider,
@@ -185,25 +184,6 @@ class TestHoistSystem(unittest.TestCase):
     """Strict jinja templates (llama.cpp) reject any system entry that is
     not at index 0 — the loop appends clock/recall system blocks after
     assembled history, so the provider folds them into messages[0]."""
-
-    def test_folds_trailing_systems_into_first(self):
-        msgs = [
-            {"role": "system", "content": "prompt"},
-            {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "hello"},
-            {"role": "system", "content": "<clock>t</clock>"},
-            {"role": "system", "content": "recall"},
-            {"role": "user", "content": "again"},
-        ]
-        out = _hoist_system(msgs)
-        self.assertEqual(out[0]["role"], "system")
-        self.assertEqual(out[0]["content"], "prompt\n\n<clock>t</clock>\n\nrecall")
-        self.assertEqual([m["role"] for m in out],
-                         ["system", "user", "assistant", "user"])
-
-    def test_no_system_passthrough(self):
-        msgs = [{"role": "user", "content": "hi"}]
-        self.assertIs(_hoist_system(msgs), msgs)
 
     def test_complete_posts_hoisted_messages(self):
         prov = OpenAICompatProvider(
