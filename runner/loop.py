@@ -75,8 +75,12 @@ def _assemble(
             params = {}
         if "room_mode" in params:
             kwargs["room_mode"] = room_mode
+    team = (os.environ.get("AGENTS_TEAM_CHAT", "").strip() == "1"
+            and "speaker" in inspect.signature(assemble_messages).parameters)
+    if team:
+        kwargs["speaker"] = os.environ.get("AGENTS_PERSONA", "").strip() or "default"
     msgs = assemble_messages(session, **kwargs)
-    if msgs and os.environ.get("AGENTS_HISTORY_TOOLS", "1").strip().lower() not in ("0", "false", "no", "off"):
+    if msgs and not team and os.environ.get("AGENTS_HISTORY_TOOLS", "1").strip().lower() not in ("0", "false", "no", "off"):
         try:
             events = session_events
             if events is None:
