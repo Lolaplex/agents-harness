@@ -110,6 +110,7 @@ def _record(
     delivery_kind: str = "",
     room_mode: bool = False,
     artifacts: list[dict[str, Any]] | None = None,
+    question: dict | None = None,
 ) -> None:
     try:
         from agents_traces.assemble import record_message
@@ -137,6 +138,9 @@ def _record(
             binary_refs=list(artifacts or []) or None,
             producer="runner.loop",
             sync_scope=os.environ.get("AGENTS_TRACE_SYNC_SCOPE", "none"),
+            # An agents-traces before metadata_extra keeps the message without the question.
+            **({"metadata_extra": {"question": question}}
+               if question and "metadata_extra" in inspect.signature(record_chat_message).parameters else {}),
         )
         return
     record_message(
@@ -148,6 +152,7 @@ def _record(
         user_id=user_id,
         project=project,
         binary_refs=list(artifacts or []) or None,
+        metadata_extra={"question": question} if question else None,
     )
 
 
@@ -2561,6 +2566,7 @@ def _completion_turn(
             conversation=args.conversation,
             room_mode=room_mode,
             artifacts=turn_artifacts,
+            question=turn_clarifies[-1] if turn_clarifies else None,
         )
 
     seal_digest, seal_error = "", ""
