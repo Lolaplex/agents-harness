@@ -17,7 +17,7 @@
   ],
   "commands": {
     "start": {
-      "usage": "start WORKSPACE TEXT [--title TITLE]",
+      "usage": "start WORKSPACE TEXT [--title TITLE] [--then THEN]",
       "side_effects": "mutating",
       "parameters": {
         "type": "object",
@@ -33,6 +33,10 @@
           "title": {
             "type": "string",
             "description": "Optional short chat title"
+          },
+          "then": {
+            "type": "string",
+            "description": "Only when something is left to do here after the chat is finished, or the user asked to hear the result here: what that is"
           }
         },
         "required": [
@@ -56,6 +60,10 @@
       "title": {
         "type": "string",
         "description": "Optional short chat title"
+      },
+      "then": {
+        "type": "string",
+        "description": "Only when something is left to do here after the chat is finished, or the user asked to hear the result here: what that is"
       }
     },
     "required": [

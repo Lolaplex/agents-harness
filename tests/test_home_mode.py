@@ -27,6 +27,7 @@ HOME_TOOLS = {
     "workspace.list",
     "workspace.create",
     "chat.start",
+    "team.start",
     "chat.continue",
     "later.add",
     "later.remove",
@@ -125,7 +126,7 @@ class TestHomeMode(unittest.TestCase):
         self.assertIn(HOME_PROMPT_NOTE, note)
         self.assertIn("Name: Ada", note)
 
-    def test_bundled_modules_include_the_six_home_tools(self):
+    def test_bundled_modules_include_the_home_tools(self):
         from runner.modules import list_modules
 
         names = {row["name"] for row in list_modules()}
@@ -171,6 +172,19 @@ class TestWorkspaceToolCli(unittest.TestCase):
             )
             printed = json.loads(out.getvalue())
             self.assertTrue(printed["ok"])
+
+    def test_a_team_order_keeps_its_member_lines_and_what_is_left_to_do(self):
+        from runner import workspace_tool
+        from runner.helpjson import declared_argv
+        from runner.modules import find_module
+
+        args = {"workspace": "ops", "text": "discuss it", "members": "nora\nBen: checks", "then": "put it online"}
+        with tempfile.TemporaryDirectory() as tmp:
+            script, capture = self._standin(Path(tmp))
+            cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}"
+            with patch.dict(os.environ, {"AGENTS_WORKSPACE_CMD": cmd}, clear=False), redirect_stdout(io.StringIO()):
+                self.assertEqual(workspace_tool.main(declared_argv(find_module("team.start"), args)), 0)
+            self.assertEqual(json.loads(capture.read_text(encoding="utf-8")), {"tool": "team.start", "args": args})
 
     def test_cli_dispatches_empty_object_for_workspace_list(self):
         from runner import workspace_tool
