@@ -1,0 +1,66 @@
+{
+  "name": "chat.start",
+  "description": "Start a chat in a workspace.",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.workspace_tool",
+  "command_pin": "start",
+  "rests_on": "AGENTS_WORKSPACE_CMD host workspace command; exit 0 = command returned one JSON result",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 45,
+  "as_tool": true,
+  "extra_allow": [
+    "AGENTS_WORKSPACE_CMD",
+    "AGENTS_PARENT_SESSION"
+  ],
+  "commands": {
+    "start": {
+      "usage": "start WORKSPACE TEXT [--title TITLE]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "description": "Workspace id or name"
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete first instruction for the chat"
+          },
+          "title": {
+            "type": "string",
+            "description": "Optional short chat title"
+          }
+        },
+        "required": [
+          "workspace",
+          "text"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "workspace": {
+        "type": "string",
+        "description": "Workspace id or name"
+      },
+      "text": {
+        "type": "string",
+        "description": "Complete first instruction for the chat"
+      },
+      "title": {
+        "type": "string",
+        "description": "Optional short chat title"
+      }
+    },
+    "required": [
+      "workspace",
+      "text"
+    ]
+  }
+}

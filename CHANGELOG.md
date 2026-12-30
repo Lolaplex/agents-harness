@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The recall source `repo`, a word scan of the first 200 files of the folder. Shared rooms get no recall any more.
 
 ### Added
+- Home mode (`AGENTS_ORCHESTRATOR_MODE=home`) for the one Klanker chat: `workspace.list/create`, `chat.start/continue` and `later.add/remove` are visible only there and run through `AGENTS_WORKSPACE_CMD`; specialist, job, mission, persona hand-out and sub-agent tools are refused with a pointer to `chat.start`. External home agents get them as `workspace_list`/`chat_start` tools, and remembering approval for a started chat covers every text.
+- `AGENTS_SEARCH_WORKSPACES` reaches stdio MCP tool processes such as agents-memory.
 - A used-up quota or budget of a model is an event of its own (`usage_limit` with the reset time when the provider names one) instead of a sentence in the answer.
 - The rules of the lead name the parameters for handing out and continuing work. Real models guessed them, failed and did everything alone.
 - Every schedule can be paused (`"paused": true` in its manifest), fixed-text reminders too. Before, only routines could.

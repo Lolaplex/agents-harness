@@ -1,0 +1,48 @@
+{
+  "name": "workspace.create",
+  "description": "Create a workspace after the user agreed.",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.workspace_tool",
+  "command_pin": "create",
+  "rests_on": "AGENTS_WORKSPACE_CMD host workspace command; exit 0 = command returned one JSON result",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 45,
+  "as_tool": true,
+  "extra_allow": [
+    "AGENTS_WORKSPACE_CMD",
+    "AGENTS_PARENT_SESSION"
+  ],
+  "commands": {
+    "create": {
+      "usage": "create NAME",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Workspace name"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "Workspace name"
+      }
+    },
+    "required": [
+      "name"
+    ]
+  }
+}

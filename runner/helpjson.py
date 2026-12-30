@@ -198,12 +198,18 @@ def select_command(manifest: Any, arguments: Any) -> tuple[str, dict[str, Any]] 
     if pin:
         inner = unwrap_arguments(arguments)
         if isinstance(inner, dict):
-            selector = any(
-                isinstance(inner.get(k), str) and inner[k].strip()
-                for k in ("command", "command_name", "cmd", "name", "action", "subcommand")
-            )
-            argv = inner.get("argv")
             index = command_index(manifest)
+            selector = False
+            for key in ("command", "command_name", "cmd", "name", "action", "subcommand"):
+                value = inner.get(key)
+                if not (isinstance(value, str) and value.strip()):
+                    continue
+                # ``name`` is an ordinary parameter in some single-command
+                # manifests; it selects a command only when it names one.
+                if key != "name" or value.strip() in index:
+                    selector = True
+                    break
+            argv = inner.get("argv")
             argv_selects = bool(
                 isinstance(argv, list)
                 and argv
@@ -267,7 +273,7 @@ def _schema_args(spec: dict[str, Any], arguments: dict[str, Any], invoked: str |
     required = [str(item) for item in (params.get("required") or [])] if isinstance(params, dict) else []
     out: list[str] = []
     for key, schema in props.items():
-        if key in _META_KEYS:
+        if key in _META_KEYS and key != "name":
             continue
         if key not in arguments or arguments[key] in (None, ""):
             continue

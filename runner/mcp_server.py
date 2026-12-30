@@ -275,9 +275,48 @@ def specialist_spawn(slug: str, role_prompt: str, session: str = "") -> str:
         "specialist.spawn", {"slug": slug, "role_prompt": role_prompt}, session=session)
 
 
-# Only a lead hands out work; everyone else would just be refused.
+def workspace_list(session: str = "") -> str:
+    """List workspaces, their latest chats, and later notes."""
+    return _cordis_job("workspace.list", {}, session=session)
+
+
+def workspace_create(name: str, session: str = "") -> str:
+    """Create a workspace after the user agreed."""
+    return _cordis_job("workspace.create", {"name": name}, session=session)
+
+
+def chat_start(workspace: str, text: str, title: str = "", session: str = "") -> str:
+    """Start a chat in a workspace. The text must stand alone."""
+    args = {"workspace": workspace, "text": text}
+    if title.strip():
+        args["title"] = title.strip()
+    return _cordis_job("chat.start", args, session=session)
+
+
+def chat_continue(session: str, text: str, workspace: str = "") -> str:
+    """Continue an existing chat. The text must stand alone."""
+    args = {"session": session, "text": text}
+    if workspace.strip():
+        args["workspace"] = workspace.strip()
+    return _cordis_job("chat.continue", args, session=session)
+
+
+def later_add(workspace: str, text: str, session: str = "") -> str:
+    """Note something for later in a workspace."""
+    return _cordis_job("later.add", {"workspace": workspace, "text": text}, session=session)
+
+
+def later_remove(id: str, session: str = "") -> str:
+    """Remove a later note by id."""
+    return _cordis_job("later.remove", {"id": id}, session=session)
+
+
+# Only a lead hands out specialist work; only the home chat owns workspaces.
 if orchestrator_mode() == "lead":
     for _tool in (specialist_list, specialist_delegate, specialist_spawn):
+        mcp.tool()(_tool)
+if orchestrator_mode() == "home":
+    for _tool in (workspace_list, workspace_create, chat_start, chat_continue, later_add, later_remove):
         mcp.tool()(_tool)
 
 
