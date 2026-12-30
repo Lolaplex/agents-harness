@@ -1,0 +1,84 @@
+{
+  "name": "team.start",
+  "description": "Start a chat in a workspace where several agents discuss a task.",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.workspace_tool",
+  "command_pin": "team",
+  "rests_on": "AGENTS_WORKSPACE_CMD host workspace command; exit 0 = command returned one JSON result",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 45,
+  "as_tool": true,
+  "extra_allow": [
+    "AGENTS_WORKSPACE_CMD",
+    "AGENTS_PARENT_SESSION"
+  ],
+  "commands": {
+    "team": {
+      "usage": "team WORKSPACE TEXT MEMBERS [--title TITLE] [--then THEN]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "description": "Workspace id or name"
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete task for the team"
+          },
+          "members": {
+            "type": "string",
+            "description": "One line per member, 2 to 6, the first leads: an agent id from workspace.list, or 'Name: what they do' for a new one. Or the id of one saved team"
+          },
+          "title": {
+            "type": "string",
+            "description": "Optional short chat title"
+          },
+          "then": {
+            "type": "string",
+            "description": "Only when something is left to do here after the chat is finished, or the user asked to hear the result here: what that is"
+          }
+        },
+        "required": [
+          "workspace",
+          "text",
+          "members"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "workspace": {
+        "type": "string",
+        "description": "Workspace id or name"
+      },
+      "text": {
+        "type": "string",
+        "description": "Complete task for the team"
+      },
+      "members": {
+        "type": "string",
+        "description": "One line per member, 2 to 6, the first leads: an agent id from workspace.list, or 'Name: what they do' for a new one. Or the id of one saved team"
+      },
+      "title": {
+        "type": "string",
+        "description": "Optional short chat title"
+      },
+      "then": {
+        "type": "string",
+        "description": "Only when something is left to do here after the chat is finished, or the user asked to hear the result here: what that is"
+      }
+    },
+    "required": [
+      "workspace",
+      "text",
+      "members"
+    ]
+  }
+}

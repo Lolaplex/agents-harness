@@ -285,19 +285,40 @@ def workspace_create(name: str, session: str = "") -> str:
     return _cordis_job("workspace.create", {"name": name}, session=session)
 
 
-def chat_start(workspace: str, text: str, title: str = "", session: str = "") -> str:
-    """Start a chat in a workspace. The text must stand alone."""
+def chat_start(workspace: str, text: str, title: str = "", then: str = "", session: str = "") -> str:
+    """Start a chat in a workspace. The text must stand alone.
+
+    then: only when something is left to do here after the chat is finished,
+    or the user asked to hear the result here.
+    """
     args = {"workspace": workspace, "text": text}
-    if title.strip():
-        args["title"] = title.strip()
+    for key, value in (("title", title), ("then", then)):
+        if value.strip():
+            args[key] = value.strip()
     return _cordis_job("chat.start", args, session=session)
 
 
-def chat_continue(session: str, text: str, workspace: str = "") -> str:
-    """Continue an existing chat. The text must stand alone."""
+def team_start(workspace: str, text: str, members: str, title: str = "", then: str = "",
+               session: str = "") -> str:
+    """Start a chat in a workspace where several agents discuss a task.
+
+    members: one line each, 2 to 6, the first leads: an agent id from
+    workspace_list, or "Name: what they do" for a new one. Or the id of one
+    saved team. then: as in chat_start.
+    """
+    args = {"workspace": workspace, "text": text, "members": members}
+    for key, value in (("title", title), ("then", then)):
+        if value.strip():
+            args[key] = value.strip()
+    return _cordis_job("team.start", args, session=session)
+
+
+def chat_continue(session: str, text: str, workspace: str = "", then: str = "") -> str:
+    """Continue an existing chat. The text must stand alone. then: as in chat_start."""
     args = {"session": session, "text": text}
-    if workspace.strip():
-        args["workspace"] = workspace.strip()
+    for key, value in (("workspace", workspace), ("then", then)):
+        if value.strip():
+            args[key] = value.strip()
     return _cordis_job("chat.continue", args, session=session)
 
 
@@ -316,7 +337,7 @@ if orchestrator_mode() == "lead":
     for _tool in (specialist_list, specialist_delegate, specialist_spawn):
         mcp.tool()(_tool)
 if orchestrator_mode() == "home":
-    for _tool in (workspace_list, workspace_create, chat_start, chat_continue, later_add, later_remove):
+    for _tool in (workspace_list, workspace_create, chat_start, team_start, chat_continue, later_add, later_remove):
         mcp.tool()(_tool)
 
 

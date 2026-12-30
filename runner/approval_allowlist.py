@@ -255,7 +255,7 @@ def _write_patterns(path: Path, patterns: list[str]) -> bool:
 
 # Every brief and question is different, so remembering one exact call would ask
 # again each time. What the started turn does itself is still approved one by one.
-_REMEMBER_WHOLE_TOOL = {"specialist.delegate", "job.dispatch", "persona.ask", "chat.start", "chat.continue"}
+_REMEMBER_WHOLE_TOOL = {"specialist.delegate", "job.dispatch", "persona.ask", "chat.start", "chat.continue", "team.start"}
 
 
 def remember(tool: str, args: Any, pattern: str = "", *, workspace: Any = None) -> str | None:

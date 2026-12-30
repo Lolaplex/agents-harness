@@ -17,7 +17,7 @@
   ],
   "commands": {
     "continue": {
-      "usage": "continue SESSION TEXT [--workspace WORKSPACE]",
+      "usage": "continue SESSION TEXT [--workspace WORKSPACE] [--then THEN]",
       "side_effects": "mutating",
       "parameters": {
         "type": "object",
@@ -33,6 +33,10 @@
           "workspace": {
             "type": "string",
             "description": "Optional workspace id or name"
+          },
+          "then": {
+            "type": "string",
+            "description": "Only when something is left to do here after the chat is finished, or the user asked to hear the result here: what that is"
           }
         },
         "required": [
@@ -56,6 +60,10 @@
       "workspace": {
         "type": "string",
         "description": "Optional workspace id or name"
+      },
+      "then": {
+        "type": "string",
+        "description": "Only when something is left to do here after the chat is finished, or the user asked to hear the result here: what that is"
       }
     },
     "required": [

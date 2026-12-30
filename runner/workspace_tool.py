@@ -57,6 +57,13 @@ def _dispatch(tool: str, payload: dict[str, Any]) -> int:
     return 0
 
 
+def _add_given(payload: dict[str, Any], args: argparse.Namespace, *keys: str) -> None:
+    for key in keys:
+        text = str(getattr(args, key, "") or "").strip()
+        if text:
+            payload[key] = text
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     return _dispatch("workspace.list", {})
 
@@ -70,10 +77,18 @@ def cmd_start(args: argparse.Namespace) -> int:
         "workspace": _clean_required(args.workspace, "workspace"),
         "text": _clean_required(args.text, "text"),
     }
-    title = str(args.title or "").strip()
-    if title:
-        payload["title"] = title
+    _add_given(payload, args, "title", "then")
     return _dispatch("chat.start", payload)
+
+
+def cmd_team(args: argparse.Namespace) -> int:
+    payload = {
+        "workspace": _clean_required(args.workspace, "workspace"),
+        "text": _clean_required(args.text, "text"),
+        "members": _clean_required(args.members, "members"),
+    }
+    _add_given(payload, args, "title", "then")
+    return _dispatch("team.start", payload)
 
 
 def cmd_continue(args: argparse.Namespace) -> int:
@@ -81,9 +96,7 @@ def cmd_continue(args: argparse.Namespace) -> int:
         "session": _clean_required(args.session, "session"),
         "text": _clean_required(args.text, "text"),
     }
-    workspace = str(args.workspace or "").strip()
-    if workspace:
-        payload["workspace"] = workspace
+    _add_given(payload, args, "workspace", "then")
     return _dispatch("chat.continue", payload)
 
 
@@ -116,12 +129,22 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("workspace")
     start.add_argument("text")
     start.add_argument("--title", default="")
+    start.add_argument("--then", default="")
     start.set_defaults(fn=cmd_start)
+
+    team = sub.add_parser("team")
+    team.add_argument("workspace")
+    team.add_argument("text")
+    team.add_argument("members")
+    team.add_argument("--title", default="")
+    team.add_argument("--then", default="")
+    team.set_defaults(fn=cmd_team)
 
     cont = sub.add_parser("continue")
     cont.add_argument("session")
     cont.add_argument("text")
     cont.add_argument("--workspace", default="")
+    cont.add_argument("--then", default="")
     cont.set_defaults(fn=cmd_continue)
 
     add = sub.add_parser("add")
