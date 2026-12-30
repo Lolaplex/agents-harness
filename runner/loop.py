@@ -635,9 +635,9 @@ def _augment_system(
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
     from .orchestrator import prompt_note as orchestrator_prompt_note
-    from .orchestrator import team_note
+    from .orchestrator import shared_note, team_note
 
-    chunks.extend(note for note in (orchestrator_prompt_note(), team_note()) if note)
+    chunks.extend(note for note in (orchestrator_prompt_note(), team_note(), shared_note()) if note)
     chunks.append(FENCE_SYSTEM_NOTE)
     chunks.append(RETRIEVAL_NOTE)
     chunks.append(SEARCH_NOTE)

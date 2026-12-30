@@ -220,3 +220,11 @@ class TeamNote(unittest.TestCase):
         with mock.patch.dict(os.environ, {"AGENTS_ORCHESTRATOR_MODE": ""}):
             os.environ.pop("AGENTS_TEAM_BRIEF", None)
             self.assertNotIn("Your role", orchestrator.external_note("ada"))
+
+    def test_agents_know_with_whom_a_workspace_is_shared(self):
+        from runner import orchestrator
+
+        with patch.dict(os.environ, {"AGENTS_SHARED_WITH": "Alex", "AGENTS_ORCHESTRATOR_MODE": ""}):
+            self.assertIn("shared with Alex", orchestrator.external_note("ada"))
+        with patch.dict(os.environ, {"AGENTS_SHARED_WITH": ""}):
+            self.assertEqual(orchestrator.shared_note(), "")
