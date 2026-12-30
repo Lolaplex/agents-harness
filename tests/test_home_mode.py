@@ -204,3 +204,19 @@ class TestWorkspaceToolCli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TeamNote(unittest.TestCase):
+    def test_a_team_brief_reaches_foreign_agents_with_the_role(self):
+        import os
+        from unittest import mock
+
+        from runner import orchestrator
+
+        with mock.patch.dict(os.environ, {"AGENTS_TEAM_BRIEF": "Ada and Bob", "AGENTS_ORCHESTRATOR_MODE": ""}):
+            self.assertIn("Ada and Bob", orchestrator.external_note("ada"))
+            with mock.patch("runner.personas.load_persona", return_value={"system_append": "Checks texts"}):
+                self.assertIn("Checks texts", orchestrator.external_note("ada"))
+        with mock.patch.dict(os.environ, {"AGENTS_ORCHESTRATOR_MODE": ""}):
+            os.environ.pop("AGENTS_TEAM_BRIEF", None)
+            self.assertNotIn("Your role", orchestrator.external_note("ada"))

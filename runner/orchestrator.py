@@ -396,6 +396,11 @@ def prompt_note() -> str:
     return ""
 
 
+def team_note() -> str:
+    """Who sits in this team chat and how it works, set by the host."""
+    return os.environ.get("AGENTS_TEAM_BRIEF", "").strip()
+
+
 def _about_the_user(workspace: Any = None) -> str:
     """The person's own profile, never told in a room or a shared workspace."""
     if os.environ.get("AGENTS_ROOM_MODE", "").strip():
@@ -417,17 +422,16 @@ def external_note(persona: str = "", workspace: Any = None) -> str:
     role and the user's profile have to travel with the message.
     """
     current = mode()
-    if current != "worker":
-        about = _about_the_user(workspace)
-        if current == "home":
-            return "\n\n".join(filter(None, [_EXTERNAL_HOME, prompt_note(), about]))
-        if current != "lead":
-            return about
-        return "\n\n".join(filter(None, [_EXTERNAL_LEAD, prompt_note(), about]))
-    chunks = [_EXTERNAL_WORKER, prompt_note()]
-    from .personas import load_persona
+    chunks = {
+        "home": [_EXTERNAL_HOME, prompt_note()],
+        "lead": [_EXTERNAL_LEAD, prompt_note()],
+        "worker": [_EXTERNAL_WORKER, prompt_note()],
+    }.get(current, [])
+    if current == "worker" or team_note():
+        from .personas import load_persona
 
-    role = str((load_persona(persona, workspace) or {}).get("system_append") or "").strip()
-    if role:
-        chunks.append(f"Your role:\n{role}")
-    return "\n\n".join(chunks)
+        role = str((load_persona(persona, workspace) or {}).get("system_append") or "").strip()
+        chunks += [team_note(), f"Your role:\n{role}" if role else ""]
+    if current != "worker":
+        chunks.append(_about_the_user(workspace))
+    return "\n\n".join(filter(None, chunks))
