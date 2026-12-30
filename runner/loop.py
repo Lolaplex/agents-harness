@@ -75,8 +75,12 @@ def _assemble(
             params = {}
         if "room_mode" in params:
             kwargs["room_mode"] = room_mode
+    team = (os.environ.get("AGENTS_TEAM_CHAT", "").strip() == "1"
+            and "speaker" in inspect.signature(assemble_messages).parameters)
+    if team:
+        kwargs["speaker"] = os.environ.get("AGENTS_PERSONA", "").strip() or "default"
     msgs = assemble_messages(session, **kwargs)
-    if msgs and os.environ.get("AGENTS_HISTORY_TOOLS", "1").strip().lower() not in ("0", "false", "no", "off"):
+    if msgs and not team and os.environ.get("AGENTS_HISTORY_TOOLS", "1").strip().lower() not in ("0", "false", "no", "off"):
         try:
             events = session_events
             if events is None:
@@ -110,6 +114,7 @@ def _record(
     delivery_kind: str = "",
     room_mode: bool = False,
     artifacts: list[dict[str, Any]] | None = None,
+    question: dict | None = None,
 ) -> None:
     try:
         from agents_traces.assemble import record_message
@@ -137,6 +142,9 @@ def _record(
             binary_refs=list(artifacts or []) or None,
             producer="runner.loop",
             sync_scope=os.environ.get("AGENTS_TRACE_SYNC_SCOPE", "none"),
+            # An agents-traces before metadata_extra keeps the message without the question.
+            **({"metadata_extra": {"question": question}}
+               if question and "metadata_extra" in inspect.signature(record_chat_message).parameters else {}),
         )
         return
     record_message(
@@ -148,6 +156,7 @@ def _record(
         user_id=user_id,
         project=project,
         binary_refs=list(artifacts or []) or None,
+        metadata_extra={"question": question} if question else None,
     )
 
 
@@ -626,10 +635,9 @@ def _augment_system(
 ) -> str:
     chunks = [system.strip()] if system and system.strip() else []
     from .orchestrator import prompt_note as orchestrator_prompt_note
+    from .orchestrator import shared_note, team_note
 
-    note = orchestrator_prompt_note()
-    if note:
-        chunks.append(note)
+    chunks.extend(note for note in (orchestrator_prompt_note(), team_note(), shared_note()) if note)
     chunks.append(FENCE_SYSTEM_NOTE)
     chunks.append(RETRIEVAL_NOTE)
     chunks.append(SEARCH_NOTE)
@@ -2561,6 +2569,7 @@ def _completion_turn(
             conversation=args.conversation,
             room_mode=room_mode,
             artifacts=turn_artifacts,
+            question=turn_clarifies[-1] if turn_clarifies else None,
         )
 
     seal_digest, seal_error = "", ""

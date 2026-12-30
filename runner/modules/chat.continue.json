@@ -1,0 +1,66 @@
+{
+  "name": "chat.continue",
+  "description": "Continue an existing chat.",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.workspace_tool",
+  "command_pin": "continue",
+  "rests_on": "AGENTS_WORKSPACE_CMD host workspace command; exit 0 = command returned one JSON result",
+  "expected_exit": 0,
+  "mutates": true,
+  "timeout_sec": 45,
+  "as_tool": true,
+  "extra_allow": [
+    "AGENTS_WORKSPACE_CMD",
+    "AGENTS_PARENT_SESSION"
+  ],
+  "commands": {
+    "continue": {
+      "usage": "continue SESSION TEXT [--workspace WORKSPACE]",
+      "side_effects": "mutating",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Chat session id"
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete next instruction for the chat"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Optional workspace id or name"
+          }
+        },
+        "required": [
+          "session",
+          "text"
+        ]
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "session": {
+        "type": "string",
+        "description": "Chat session id"
+      },
+      "text": {
+        "type": "string",
+        "description": "Complete next instruction for the chat"
+      },
+      "workspace": {
+        "type": "string",
+        "description": "Optional workspace id or name"
+      }
+    },
+    "required": [
+      "session",
+      "text"
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "workspace.list",
+  "description": "List workspaces, their latest chats, and later notes.",
+  "kind": "mcp",
+  "when": "on_request",
+  "cadence": "on_request",
+  "verb": "python -m runner.workspace_tool",
+  "command_pin": "list",
+  "rests_on": "AGENTS_WORKSPACE_CMD host workspace command; exit 0 = command returned one JSON result",
+  "expected_exit": 0,
+  "mutates": false,
+  "timeout_sec": 45,
+  "as_tool": true,
+  "extra_allow": [
+    "AGENTS_WORKSPACE_CMD",
+    "AGENTS_PARENT_SESSION"
+  ],
+  "commands": {
+    "list": {
+      "usage": "list",
+      "side_effects": "read-only",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {}
+  }
+}

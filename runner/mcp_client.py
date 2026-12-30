@@ -677,6 +677,7 @@ _WS_ENV_PASSTHROUGH = (
     "AGENTS_USERS_FILE",
     "AGENTS_KNOWN_DIDS_FILE",
     "AGENTS_KEYS_DIR",
+    "AGENTS_SEARCH_WORKSPACES",
 )
 
 # Keys a stdio MCP child must never inherit from the parent process unless
