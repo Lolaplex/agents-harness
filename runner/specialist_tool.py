@@ -105,6 +105,8 @@ def _specialist_rows(ws) -> list[dict[str, Any]]:
         if role not in ("", "specialist"):
             continue
         raw = _workspace_manifest(ws, row.get("id")) if row.get("source") == "workspace" else {}
+        if raw.get("team"):
+            continue  # a team is started as a chat, not as a helper
         system_append = row.get("system_append")
         if system_append in (None, ""):
             system_append = raw.get("system_append")
@@ -252,6 +254,8 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     role = str(row.get("role") or "").strip()
     if role not in ("", "specialist"):
         raise SystemExit(_err(f"persona {specialist!r} is not a specialist (role={role!r})"))
+    if _workspace_manifest(ws, row.get("id")).get("team"):
+        raise SystemExit(_err(f"{specialist!r} is a team; the person starts it in the app"))
     workspace_id = (args.workspace_id or "").strip()
     mission_id = str(getattr(args, "mission_id", "") or "").strip()
     title = str(getattr(args, "title", "") or "").strip()

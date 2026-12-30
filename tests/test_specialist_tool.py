@@ -98,6 +98,16 @@ class TestSpecialistTool(unittest.TestCase):
         other = {row["id"] for row in data.get("other_personas", [])}
         self.assertIn("cos", other)
 
+    def test_a_team_is_no_helper(self):
+        pdir = self.ws.personas / "crew"
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "persona.json").write_text(json.dumps({
+            "id": "crew", "role": "specialist", "team": {"members": ["cos", "ops"], "lead": "cos"}}), encoding="utf-8")
+        _rc, out, _err = _run(["list"], self.env)
+        self.assertNotIn("crew", {row["id"] for row in json.loads(out)["specialists"]})
+        rc, _out, _err = _run(["delegate", "crew", "do it"], self.env)
+        self.assertNotEqual(rc, 0)
+
     def test_list_legacy_persona_without_role_counts(self):
         (self.ws.personas / "cos" / "persona.json").write_text(
             json.dumps({"id": "cos"}), encoding="utf-8"
