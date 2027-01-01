@@ -971,6 +971,217 @@ class TestModulesAndLoop(unittest.TestCase):
             for m in msgs:
                 self.assertNotIn("Do not report these actions as successful", str(m.get("content") or ""))
 
+    def test_repair_notice_preserves_substantial_answer_when_followup_is_short_addendum(self):
+        markdown_table = "\n".join(
+            [
+                "| Bereich | Befund | Status |",
+                "| --- | --- | --- |",
+                "| Text-Abruf Alpha | Der Bericht bestätigt den ersten Beleg mit einem ausführlichen Zitat | verifiziert |",
+                "| Text-Abruf Beta | Die zweite Quelle ergänzt Zeitraum, Akteur und den wichtigsten Kontext | verifiziert |",
+                "| Text-Abruf Gamma | Die dritte Quelle liefert die Einschränkung und bestätigt denselben Verlauf | verifiziert |",
+                "| Bewertung | Alle erfolgreichen Abrufe bleiben Teil der endgültigen Antwort | abgeschlossen |",
+            ]
+        )
+        self.assertGreaterEqual(len(markdown_table), 400)
+        addendum = (
+            "Kurzer Hinweis: Browser fehlgeschlagen. Die Antwort oben stützt sich auf die Text-Abrufe; "
+            "nur der Browser-Schritt ist nicht verifiziert."
+        )
+
+        class PreserveScript:
+            def __init__(self):
+                self.seen = []
+
+            def complete(self, req):
+                self.seen.append([dict(m) for m in req.messages])
+                if any("Do not report these actions" in str(m.get("content") or "") for m in req.messages):
+                    return CompletionResult(text=addendum, tool_calls=None)
+                if any(m.get("role") == "tool" for m in req.messages):
+                    return CompletionResult(text=markdown_table, tool_calls=None)
+                return CompletionResult(
+                    text="",
+                    tool_calls=[
+                        {
+                            "id": "c_read",
+                            "type": "function",
+                            "function": {"name": "list_catalog", "arguments": "{}"},
+                        },
+                        {
+                            "id": "c_mut",
+                            "type": "function",
+                            "function": {
+                                "name": "call_job",
+                                "arguments": json.dumps(
+                                    {"name": "mcp.browser", "arguments": {"command": "open", "url": "https://x.test"}}
+                                ),
+                            },
+                        },
+                    ],
+                )
+
+        provider = PreserveScript()
+        job = {"status": "FAILED", "stderr_tail": "Error: Browser open failed: no seats"}
+        env = dict(os.environ)
+        with tempfile.TemporaryDirectory() as tmp:
+            traces_dir = Path(tmp) / "traces"
+            env.update(
+                {
+                    "AGENTS_HOST_DIR": tmp,
+                    "AGENTS_TRACES_DIR": str(traces_dir),
+                    "AGENTS_IDENTITY_PATH": str(Path(tmp) / "identity.json"),
+                    "AGENTS_SKILLS_DIR": str(Path(tmp) / "skills"),
+                }
+            )
+            env.pop("AGENTS_APPROVAL_CMD", None)
+            env.pop("AGENTS_REPAIR_FAILED_MUTATIONS", None)
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env, clear=True):
+                with patch("runner.loop.get_provider", return_value=provider):
+                    with patch("runner.cordis_tools.execute_job", return_value=job):
+                        with redirect_stdout(out), redirect_stderr(err):
+                            rc = loop_main(
+                                [
+                                    "--channel", "local",
+                                    "--user", "repairpreserve",
+                                    "--new-session",
+                                    "--message", "collect the facts",
+                                    "--complete",
+                                    "--provider", "fake",
+                                    "--deliver", "buffered",
+                                ]
+                            )
+            self.assertEqual(rc, 0, err.getvalue())
+            raw = out.getvalue()
+            body = raw.split(LOOP_TRAILER_MARKER)[0]
+            self.assertIn(markdown_table, body)
+            self.assertIn(addendum, body)
+            self.assertIn("\n\n---\n\n" + addendum, body)
+
+            self.assertGreaterEqual(len(provider.seen), 3)
+            notice_text = next(
+                str(m.get("content"))
+                for m in provider.seen[2]
+                if "Do not report these actions" in str(m.get("content") or "")
+            )
+            self.assertIn("Other tool calls in this turn SUCCEEDED (list_catalog", notice_text)
+            self.assertIn("Do NOT contradict or discard data returned by those successful calls.", notice_text)
+            self.assertIn("IMPORTANT: Your next message REPLACES your previous draft as the ONLY reply", notice_text)
+            self.assertIn("Return the COMPLETE standalone answer", notice_text)
+
+            trailer = json.loads(raw.split(LOOP_TRAILER_MARKER, 1)[1].strip().splitlines()[-1])
+            if importlib.util.find_spec("agents_traces") is not None:
+                from agents_traces.store import TraceStore
+
+                events = TraceStore(traces_dir).get_events_for_session(trailer["session"])
+                assistant_events = [
+                    event
+                    for event in events
+                    if event.type == "message" and (event.metadata or {}).get("role") == "assistant"
+                ]
+                self.assertTrue(assistant_events)
+                trace_text = str((assistant_events[-1].metadata or {}).get("content") or "")
+                self.assertIn(markdown_table, trace_text)
+                self.assertIn(addendum, trace_text)
+
+    def test_merge_followup_reply_does_not_duplicate_full_revision_with_note(self):
+        from runner.loop import _merge_followup_reply
+
+        prior = "I have completed every booking and saved every confirmation record across all 4 itineraries. " * 4
+        revised = (
+            "Here is the corrected standalone summary of your itineraries after checking actual tool outcomes. "
+            "Three bookings are still pending and were not created.\n\n"
+            "Note: the browser booking call failed, so nothing was booked."
+            + " " + "Please confirm which itinerary to retry first." * 4
+        )
+        merged = _merge_followup_reply(prior, revised)
+        self.assertEqual(merged, revised.strip())
+        self.assertNotIn("saved every confirmation record", merged)
+
+    def test_repair_notice_still_replaces_short_false_claim(self):
+        class CorrectingScript:
+            def __init__(self):
+                self.seen = []
+
+            def complete(self, req):
+                self.seen.append([dict(m) for m in req.messages])
+                if any("Do not report these actions" in str(m.get("content") or "") for m in req.messages):
+                    return CompletionResult(text="Booking failed: not enough seats.", tool_calls=None)
+                if any(m.get("role") == "tool" for m in req.messages):
+                    return CompletionResult(text="Done! Booked it.", tool_calls=None)
+                return CompletionResult(
+                    text="",
+                    tool_calls=[
+                        {
+                            "id": "c_mut",
+                            "type": "function",
+                            "function": {
+                                "name": "call_job",
+                                "arguments": json.dumps(
+                                    {"name": "mcp.browser", "arguments": {"command": "open", "url": "https://x.test"}}
+                                ),
+                            },
+                        }
+                    ],
+                )
+
+        provider = CorrectingScript()
+        job = {"status": "FAILED", "stderr_tail": "Error: not enough seats"}
+        rc, out, err = self._run_loop_with_provider(provider, job)
+        self.assertEqual(rc, 0, err)
+        body = out.split(LOOP_TRAILER_MARKER)[0]
+        self.assertNotIn("Done! Booked it.", body)
+        self.assertIn("Booking failed", body)
+
+    @unittest.skipUnless(importlib.util.find_spec("agents_traces"), "agents-traces not installed")
+    def test_thinking_persisted_in_assistant_trace_metadata(self):
+        class ThinkingProvider:
+            def complete(self, req):
+                if req.on_thought:
+                    req.on_thought("Reasoning step 1. ")
+                    req.on_thought("Step 2.")
+                return CompletionResult(text="thinking answer", tool_calls=None)
+
+        env = dict(os.environ)
+        with tempfile.TemporaryDirectory() as tmp:
+            traces_dir = Path(tmp) / "traces"
+            env.update(
+                {
+                    "AGENTS_HOST_DIR": tmp,
+                    "AGENTS_TRACES_DIR": str(traces_dir),
+                    "AGENTS_IDENTITY_PATH": str(Path(tmp) / "identity.json"),
+                    "AGENTS_SKILLS_DIR": str(Path(tmp) / "skills"),
+                }
+            )
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env, clear=True):
+                with patch("runner.loop.get_provider", return_value=ThinkingProvider()):
+                    with redirect_stdout(out), redirect_stderr(err):
+                        rc = loop_main(
+                            [
+                                "--channel", "local",
+                                "--user", "thinkinguser",
+                                "--new-session",
+                                "--message", "think briefly",
+                                "--complete",
+                                "--provider", "fake",
+                                "--deliver", "buffered",
+                            ]
+                        )
+            self.assertEqual(rc, 0, err.getvalue())
+            raw = out.getvalue()
+            trailer = json.loads(raw.split(LOOP_TRAILER_MARKER, 1)[1].strip().splitlines()[-1])
+            from agents_traces.store import TraceStore
+
+            events = TraceStore(traces_dir).get_events_for_session(trailer["session"])
+            assistant_events = [
+                event
+                for event in events
+                if event.type == "message" and (event.metadata or {}).get("role") == "assistant"
+            ]
+            self.assertTrue(assistant_events)
+            metadata = assistant_events[-1].metadata or {}
+            self.assertEqual(metadata.get("thinking"), "Reasoning step 1. Step 2.")
+
     def test_repair_gate_env_off_disables(self):
         provider = self._mutation_then_text_script("Done! Booked it.")
         job = {"status": "FAILED", "stderr_tail": "boom"}

@@ -115,6 +115,9 @@ def _record(
     room_mode: bool = False,
     artifacts: list[dict[str, Any]] | None = None,
     question: dict | None = None,
+    thinking: str = "",
+    interrupted: str | bool = False,
+    error: str = "",
 ) -> None:
     try:
         from agents_traces.assemble import record_message
@@ -124,7 +127,28 @@ def _record(
         from agents_traces.chat_events import record_chat_message
     except ImportError:
         record_chat_message = None  # type: ignore[assignment]
-    if record_chat_message is not None and (actor or conversation or platform_message_id or delivery_kind or room_mode):
+    extra: dict[str, Any] = {}
+    if question:
+        extra["question"] = question
+    if isinstance(thinking, str) and thinking:
+        extra["thinking"] = thinking
+    if interrupted:
+        extra["interrupted"] = interrupted
+    if isinstance(error, str) and error:
+        extra["error"] = error
+
+    chat_params: set[str] = set()
+    if record_chat_message is not None:
+        try:
+            chat_params = set(inspect.signature(record_chat_message).parameters)
+        except (TypeError, ValueError):
+            chat_params = set()
+    use_chat = record_chat_message is not None and (
+        actor or conversation or platform_message_id or delivery_kind or room_mode
+    )
+    if use_chat and extra and "metadata_extra" not in chat_params:
+        use_chat = not any(key in extra for key in ("thinking", "interrupted", "error"))
+    if use_chat:
         record_chat_message(
             session,
             role,
@@ -143,8 +167,8 @@ def _record(
             producer="runner.loop",
             sync_scope=os.environ.get("AGENTS_TRACE_SYNC_SCOPE", "none"),
             # An agents-traces before metadata_extra keeps the message without the question.
-            **({"metadata_extra": {"question": question}}
-               if question and "metadata_extra" in inspect.signature(record_chat_message).parameters else {}),
+            **({"metadata_extra": extra}
+               if extra and "metadata_extra" in chat_params else {}),
         )
         return
     record_message(
@@ -156,7 +180,7 @@ def _record(
         user_id=user_id,
         project=project,
         binary_refs=list(artifacts or []) or None,
-        metadata_extra={"question": question} if question else None,
+        metadata_extra=extra or None,
     )
 
 
@@ -769,6 +793,7 @@ def _run_tool_calls(
     run: str = "",
     tool_sequence: list[str] | None = None,
     first_action_at: list[float | None] | None = None,
+    succeeded_tools: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Route tool_calls through the Cordis tools (closed carrier) with loop
     protection, trace recording, and concurrent execution for independent
@@ -901,6 +926,10 @@ def _run_tool_calls(
             artifacts.extend(artifact_refs)
         if outcome.clarify and clarifies is not None:
             clarifies.append(outcome.clarify)
+        if succeeded_tools is not None and outcome_ok and not str(content).startswith("refused"):
+            succeeded_name = str(outcome.tool or item["source"] or item["name"] or "").strip()
+            if succeeded_name and succeeded_name not in succeeded_tools:
+                succeeded_tools.append(succeeded_name)
         receipt = receipt_for(outcome)
         if receipt is not None:
             batch.append(receipt)
@@ -1028,7 +1057,36 @@ _REPAIR_NOTICE_CAP = 3
 _POST_RESPONSE_STEER_CAP = 2
 
 
-def _repair_notice(failures: list[dict[str, Any]]) -> str:
+def _merge_followup_reply(prior_text: str, followup_text: str) -> str:
+    prior_text = (prior_text or "").strip()
+    followup_text = (followup_text or "").strip()
+    if not prior_text:
+        return followup_text
+    if not followup_text:
+        return prior_text
+    prior_substantial = len(prior_text) >= 240
+    addendum_markers = (
+        "die antwort oben",
+        "the answer above",
+        "as noted above",
+        "above answer",
+        "oben genannte",
+        "wie oben",
+        "antwort weiter oben",
+    )
+    lower_follow = followup_text.lower()
+    is_addendum_ref = any(marker in lower_follow for marker in addendum_markers)
+    is_short_fragment = (
+        prior_substantial
+        and len(followup_text) < int(len(prior_text) * 0.5)
+        and prior_text[:80].lower() not in lower_follow
+    )
+    if (prior_substantial and is_addendum_ref and len(followup_text) < int(len(prior_text) * 0.6)) or is_short_fragment:
+        return f"{prior_text}\n\n---\n\n{followup_text}"
+    return followup_text
+
+
+def _repair_notice(failures: list[dict[str, Any]], succeeded_tools: list[str] | None = None) -> str:
     lines = [
         "[System Notice: {} mutating tool call(s) FAILED this turn and were not corrected:".format(
             len(failures)
@@ -1038,7 +1096,23 @@ def _repair_notice(failures: list[dict[str, Any]]) -> str:
         lines.append("- {}: {}".format(ev.get("tool") or "?", ev.get("error") or "unknown error"))
     lines.append(
         "Do not report these actions as successful or completed. Either retry with "
-        "corrected arguments, or inform the user exactly what failed and what did not happen.]"
+        "corrected arguments, or inform the user exactly what failed and what did not happen."
+    )
+    succeeded: list[str] = []
+    for tool in succeeded_tools or []:
+        name = str(tool or "").strip()
+        if name and name not in succeeded:
+            succeeded.append(name)
+    if succeeded:
+        lines.append(
+            "Other tool calls in this turn SUCCEEDED ("
+            + ", ".join(succeeded[:8])
+            + "). Do NOT contradict or discard data returned by those successful calls."
+        )
+    lines.append(
+        "IMPORTANT: Your next message REPLACES your previous draft as the ONLY reply shown to the user. "
+        "Return the COMPLETE standalone answer preserving all verified results from successful tools "
+        "while disclosing only the specific failure(s) above.]"
     )
     return "\n".join(lines)
 
@@ -2156,19 +2230,85 @@ def _completion_turn(
     os.environ["AGENTS_SESSION_ID"] = session
     os.environ["AGENTS_RESOLVED_USER_ID"] = str(resolved.user.id or "")
     turn_trace_metadata = {"turn_tier": turn_tier}
+    last_scratch = ""
+    streamed_round_parts: list[str] = []
+    turn_thoughts: list[str] = []
+    thought_emitted_current = False
+    pending_thought_separator = False
+    route_tool_sequence: list[str] = []
+    route_first_action_at: list[float | None] = [None]
+    turn_cache: dict[tuple[str, str], tuple[str, str]] = {}
+    turn_receipts: list[dict[str, Any]] = []
+    turn_clarifies: list[dict[str, Any]] = []
+    turn_events: list[dict[str, Any]] = []
+    turn_artifacts: list[dict[str, Any]] = []
+    turn_succeeded_tools: list[str] = []
+
+    def _joined_thinking() -> str:
+        text = "".join(turn_thoughts).strip()
+        if len(text) > 32_000:
+            return text[:32_000] + "\n… [truncated]"
+        return text
+
+    def capture_thought(piece: str) -> None:
+        nonlocal thought_emitted_current, pending_thought_separator
+        if piece:
+            if pending_thought_separator and turn_thoughts:
+                turn_thoughts.append("\n\n")
+                pending_thought_separator = False
+            turn_thoughts.append(str(piece))
+            thought_emitted_current = True
+        if on_thought:
+            on_thought(piece)
+
+    def capture_delta(piece: str) -> None:
+        nonlocal last_scratch
+        if piece:
+            streamed_round_parts.append(str(piece))
+            partial = "".join(streamed_round_parts).strip()
+            if partial:
+                last_scratch = partial
+        if on_delta:
+            on_delta(piece)
+
+    def persist_partial_assistant(*, interrupted: bool = False, error: str = "") -> None:
+        thinking = _joined_thinking()
+        if not (last_scratch or thinking):
+            return
+        _record(
+            session,
+            "assistant",
+            last_scratch,
+            args.channel,
+            args.user,
+            resolved.user.id,
+            project=project,
+            actor=_turn_actor(args, resolved, role="assistant"),
+            conversation=args.conversation,
+            room_mode=room_mode,
+            artifacts=turn_artifacts,
+            thinking=thinking,
+            interrupted="stopped" if interrupted else "failed",
+            error=error,
+        )
 
     def turn_request(
         request_messages: list[dict[str, Any]],
         request_tools: list[dict[str, Any]] | None,
     ) -> CompletionRequest:
+        nonlocal thought_emitted_current, pending_thought_separator
+        if thought_emitted_current and turn_thoughts:
+            pending_thought_separator = True
+        thought_emitted_current = False
+        streamed_round_parts.clear()
         return CompletionRequest(
             model=model_override,
             messages=request_messages,
             tools=request_tools,
             extra=dict(completion_extra),
             on_status=on_status,
-            on_delta=on_delta,
-            on_thought=on_thought,
+            on_delta=capture_delta,
+            on_thought=capture_thought,
         )
 
     req = turn_request(messages, tools or None)
@@ -2224,9 +2364,9 @@ def _completion_turn(
         _record_compaction(session, build_compaction_frame(session, stats, summary))
         return stats
 
-    last_scratch = ""
     if _interrupted():
         print("[!] interrupted", file=sys.stderr)
+        persist_partial_assistant(interrupted=True)
         _emit_trailer(
             emit,
             session=session,
@@ -2241,6 +2381,7 @@ def _completion_turn(
     except Exception as e:
         err_msg = str(e).strip() or e.__class__.__name__
         print(f"Turn error: {err_msg}", file=sys.stderr)
+        persist_partial_assistant(error=err_msg)
         emit(_failure_text(e, err_msg))
         _emit_trailer(
             emit,
@@ -2254,13 +2395,6 @@ def _completion_turn(
     if (result.text or "").strip():
         last_scratch = result.text.strip()
 
-    route_tool_sequence: list[str] = []
-    route_first_action_at: list[float | None] = [None]
-    turn_cache: dict[tuple[str, str], tuple[str, str]] = {}
-    turn_receipts: list[dict[str, Any]] = []
-    turn_clarifies: list[dict[str, Any]] = []
-    turn_events: list[dict[str, Any]] = []
-    turn_artifacts: list[dict[str, Any]] = []
     repair_noticed: set[tuple[Any, Any]] = set()
     repair_attempts = 0
     post_steer_continuations = 0
@@ -2279,6 +2413,7 @@ def _completion_turn(
     while True:
         if _interrupted():
             print("[!] interrupted", file=sys.stderr)
+            persist_partial_assistant(interrupted=True)
             _emit_trailer(
                 emit,
                 session=session,
@@ -2325,10 +2460,17 @@ def _completion_turn(
                     repair_attempts += 1
                     for ev in unrepaired:
                         repair_noticed.add((ev.get("tool"), ev.get("error")))
+                    prior_answer = (result.text or "").strip()
                     messages.append({"role": "assistant", "content": result.text or None})
-                    messages.append({"role": "user", "content": _repair_notice(unrepaired)})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": _repair_notice(unrepaired, succeeded_tools=turn_succeeded_tools),
+                        }
+                    )
                     drain_steering()
                     compact_followup_messages()
+                    prior_scratch = last_scratch
                     try:
                         result = _complete_once(
                             provider,
@@ -2337,8 +2479,13 @@ def _completion_turn(
                             metadata=turn_trace_metadata,
                         )
                     except Exception:
+                        last_scratch = prior_scratch
                         break
-                    if (result.text or "").strip():
+                    if not result.tool_calls and (result.text or "").strip():
+                        merged = _merge_followup_reply(prior_answer, result.text.strip())
+                        result.text = merged
+                        last_scratch = merged
+                    elif (result.text or "").strip():
                         last_scratch = result.text.strip()
                     continue
             break
@@ -2360,6 +2507,7 @@ def _completion_turn(
             run=turn_run,
             tool_sequence=route_tool_sequence,
             first_action_at=route_first_action_at,
+            succeeded_tools=turn_succeeded_tools,
         )
         decision = governor.record_round(
             result.tool_calls,
@@ -2379,6 +2527,7 @@ def _completion_turn(
         drain_steering()
         if _interrupted():
             print("[!] interrupted", file=sys.stderr)
+            persist_partial_assistant(interrupted=True)
             _emit_trailer(
                 emit,
                 session=session,
@@ -2422,6 +2571,7 @@ def _completion_turn(
         except Exception as e:
             err_msg = str(e).strip() or e.__class__.__name__
             print(f"Turn error: {err_msg}", file=sys.stderr)
+            persist_partial_assistant(error=err_msg)
             emit(_failure_text(e, err_msg, last_scratch))
             _emit_trailer(
                 emit,
@@ -2453,6 +2603,7 @@ def _completion_turn(
             run=turn_run,
             tool_sequence=route_tool_sequence,
             first_action_at=route_first_action_at,
+            succeeded_tools=turn_succeeded_tools,
         )
         messages.append(
             {
@@ -2479,6 +2630,7 @@ def _completion_turn(
         except Exception as e:
             err_msg = str(e).strip() or e.__class__.__name__
             print(f"Turn error: {err_msg}", file=sys.stderr)
+            persist_partial_assistant(error=err_msg)
             emit(_failure_text(e, err_msg, last_scratch))
             _emit_trailer(
                 emit,
@@ -2532,7 +2684,8 @@ def _completion_turn(
                     "content": (
                         "[Harness check] "
                         + " ".join(findings)
-                        + " Revise the reply. Do not claim a side effect that has no successful receipt in this turn."
+                        + " Revise the reply. Do not claim a side effect that has no successful receipt in this turn. "
+                        + "IMPORTANT: Return the COMPLETE standalone revised reply (the user will not see your previous draft)."
                     ),
                 }
             )
@@ -2548,7 +2701,12 @@ def _completion_turn(
                 print(f"Final check revision failed: {err_msg}", file=sys.stderr)
                 revised = None
             if revised is not None and (revised.text or "").strip():
-                final_text = revised.text.strip()
+                revised_text = revised.text.strip()
+                merged_revision = _merge_followup_reply(final_text, revised_text)
+                if merged_revision != revised_text and not final_check_findings(revised_text, turn_receipts):
+                    final_text = merged_revision
+                else:
+                    final_text = revised_text
             response_flags = final_check_findings(final_text, turn_receipts)
             if response_flags:
                 print(
@@ -2570,6 +2728,7 @@ def _completion_turn(
             room_mode=room_mode,
             artifacts=turn_artifacts,
             question=turn_clarifies[-1] if turn_clarifies else None,
+            thinking=_joined_thinking(),
         )
 
     seal_digest, seal_error = "", ""

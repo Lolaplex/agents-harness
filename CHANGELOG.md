@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The recall source `repo`, a word scan of the first 200 files of the folder. Shared rooms get no recall any more.
 
 ### Added
+- Assistant reasoning/thinking emitted via `on_thought` is now persisted in trace message `metadata["thinking"]` (including interrupted/failed turns with partial output) so collapsible thinking blocks survive completion, reloads, and exports.
+- Post-tool failure repair notices and final-check revisions now explicitly list succeeded tools, instruct a complete standalone answer, and preserve substantial prior answers if the model returns only a brief caveat referencing "the answer above" instead of overwriting the reply.
 - `team.start` for the home chat: a chat in a workspace where 2 to 6 agents discuss a task, from existing agents, new ones or a saved team. `chat.start`, `chat.continue` and `team.start` take `then`, what is left to do in the home chat after the ordered chat is finished.
 - Home mode (`AGENTS_ORCHESTRATOR_MODE=home`) for the one Klanker chat: `workspace.list/create`, `chat.start/continue` and `later.add/remove` are visible only there and run through `AGENTS_WORKSPACE_CMD`; specialist, job, mission, persona hand-out and sub-agent tools are refused with a pointer to `chat.start`. External home agents get them as `workspace_list`/`chat_start` tools, and remembering approval for a started chat covers every text.
 - `AGENTS_SEARCH_WORKSPACES` reaches stdio MCP tool processes such as agents-memory.
